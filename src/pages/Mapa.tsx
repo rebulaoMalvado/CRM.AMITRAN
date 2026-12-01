@@ -1,7 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowLeft, Link2, Loader2, LogOut, Repeat } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
+import { CRMProvider, useCRM } from '@/contexts/CRMContext';
+import DealModal from '@/components/crm/DealModal';
+import type { Deal } from '@/types/crm';
 import RouteMap, { STATUS_COLOR } from '@/components/crm/RouteMap';
 import { fetchMapDeals, type MapDealData } from '@/lib/whatsapp-api';
 import { formatCurrency } from '@/lib/crm-utils';
@@ -37,26 +40,41 @@ const StatusPill = ({ status }: { status: MapStatus }) => (
   </span>
 );
 
-const DealLine = ({ item }: { item: MapDeal }) => (
-  <li className="py-1.5 border-t border-border first:border-t-0 text-xs">
-    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-      <span className="font-medium text-card-foreground">{item.deal.nome}</span>
-      <StatusPill status={item.status} />
-      <span className="text-muted-foreground">{short(item.from)} → {short(item.to)}</span>
-      <span className={item.badDate ? 'text-destructive' : 'text-muted-foreground'}>{item.badDate ? 'data inválida' : formatDay(item.date)}</span>
-      {item.deal.valor > 0 ? <span className="text-muted-foreground">{formatCurrency(item.deal.valor)}</span> : null}
-      {item.deal.sellerName ? <span className="text-muted-foreground">· {item.deal.sellerName}</span> : null}
-    </div>
-    <div className="text-[11px] text-muted-foreground/80 truncate" title={`${item.deal.origem} → ${item.deal.destino}`}>
-      {item.deal.origem || '—'} → {item.deal.destino || '—'}
-    </div>
-  </li>
-);
+/** Linha de uma mudança. Clicando, abre o lead completo (só quando a pessoa pode editar: o vendedor edita os dele, o Head edita todos). */
+const DealLine = ({ item, onOpen }: { item: MapDeal; onOpen?: (id: string) => void }) => {
+  const body = (
+    <>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+        <span className="font-medium text-card-foreground">{item.deal.nome}</span>
+        <StatusPill status={item.status} />
+        <span className="text-muted-foreground">{short(item.from)} → {short(item.to)}</span>
+        <span className={item.badDate ? 'text-destructive' : 'text-muted-foreground'}>{item.badDate ? 'data inválida' : formatDay(item.date)}</span>
+        {item.deal.valor > 0 ? <span className="text-muted-foreground">{formatCurrency(item.deal.valor)}</span> : null}
+        {item.deal.sellerName ? <span className="text-muted-foreground">· {item.deal.sellerName}</span> : null}
+      </div>
+      <div className="text-[11px] text-muted-foreground/80 truncate" title={`${item.deal.origem} → ${item.deal.destino}`}>
+        {item.deal.origem || '—'} → {item.deal.destino || '—'}
+      </div>
+    </>
+  );
+  return (
+    <li className="border-t border-border first:border-t-0 text-xs">
+      {onOpen ? (
+        <button type="button" onClick={() => onOpen(item.deal.id)} className="w-full text-left py-1.5 px-1 -mx-1 rounded-md hover:bg-muted/60 transition-colors" title="Abrir o lead">
+          {body}
+        </button>
+      ) : (
+        <div className="py-1.5 px-1 -mx-1" title="Lead de outro vendedor: só ele ou o Head podem editar">{body}</div>
+      )}
+    </li>
+  );
+};
 
 type Tab = 'casamentos' | 'rotas' | 'semrota';
 
-const Mapa = () => {
+const MapaInner = () => {
   const { profile, isHead, signOut } = useAuth();
+  const { deals: crmDeals, updateDeal, deleteDeal, addDeal } = useCRM();
   const [deals, setDeals] = useState<MapDealData[]>([]);
   const [lost, setLost] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -67,15 +85,39 @@ const Mapa = () => {
   const [tab, setTab] = useState<Tab>('casamentos');
 
   // O mapa mostra as mudanças de TODOS os vendedores (o servidor entrega só o que o mapa precisa).
-  useEffect(() => {
-    fetchMapDeals()
-      .then(res => {
-        setDeals(res.deals);
-        setLost(res.lost);
-      })
-      .catch(err => setError(err instanceof Error ? err.message : 'Não foi possível carregar o mapa.'))
-      .finally(() => setLoading(false));
+  const loadMap = useCallback(async () => {
+    try {
+      const res = await fetchMapDeals();
+      setDeals(res.deals);
+      setLost(res.lost);
+      setError('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Não foi possível carregar o mapa.');
+    } finally {
+      setLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    loadMap();
+  }, [loadMap]);
+
+  // Lead aberto pelo mapa: o formulário completo do funil. Depois de salvar ou excluir, o mapa recarrega.
+  const [selectedDeal, setSelectedDeal] = useState<Deal | null>(null);
+  const editableIds = useMemo(() => new Set(crmDeals.map(d => d.id)), [crmDeals]);
+  const openLead = useCallback(
+    (id: string) => setSelectedDeal(crmDeals.find(d => d.id === id) ?? null),
+    [crmDeals],
+  );
+  const onOpen = (id: string) => (editableIds.has(id) ? openLead : undefined);
+  const handleUpdate = async (id: string, updates: Partial<Deal>) => {
+    await updateDeal(id, updates);
+    await loadMap();
+  };
+  const handleDelete = async (id: string) => {
+    await deleteDeal(id);
+    await loadMap();
+  };
 
   const today = todayISO();
   const data = useMemo(
@@ -144,7 +186,7 @@ const Mapa = () => {
             <section className="bg-card border border-border rounded-xl p-3">
               <RouteMap groups={data.groups} selected={selected} selectedPlace={selectedPlace} onSelect={selectRoute} onSelectPlace={selectPlace} />
               <p className="text-[11px] text-muted-foreground mt-2">
-                Todas as mudanças da equipe aparecem aqui, de todos os vendedores. As cidades são agrupadas por região (ex.: Joinville e Blumenau = Norte de SC) e a posição é aproximada. Linha tracejada = em aberto. Clique numa rota ou numa região para ver as mudanças.
+                Todas as mudanças da equipe aparecem aqui, de todos os vendedores. As cidades são agrupadas por região (ex.: Joinville e Blumenau = Norte de SC) e a posição é aproximada. Linha tracejada = em aberto. Clique numa rota ou numa região para ver as mudanças e, na lista, num lead para abrir e atualizar.
               </p>
             </section>
 
@@ -206,7 +248,7 @@ const Mapa = () => {
                           )}
                         </div>
                         <ul className="mt-2">
-                          {m.deals.map(item => <DealLine key={item.deal.id} item={item} />)}
+                          {m.deals.map(item => <DealLine key={item.deal.id} item={item} onOpen={onOpen(item.deal.id)} />)}
                         </ul>
                       </div>
                     );
@@ -223,7 +265,7 @@ const Mapa = () => {
                         <button className="text-xs text-muted-foreground underline" onClick={() => selectRoute(null)}>ver todas</button>
                       </div>
                       <ul className="mt-2">
-                        {selectedGroup.deals.map(item => <DealLine key={item.deal.id} item={item} />)}
+                        {selectedGroup.deals.map(item => <DealLine key={item.deal.id} item={item} onOpen={onOpen(item.deal.id)} />)}
                       </ul>
                     </div>
                   ) : placeGroups.length === 0 ? (
@@ -267,19 +309,33 @@ const Mapa = () => {
               {tab === 'semrota' && (
                 <div className="space-y-2">
                   <p className="text-xs text-muted-foreground">
-                    Mudanças em andamento em que não deu para reconhecer a rota pelo endereço. Abra o lead e escreva a cidade e o estado (ex.: "Curitiba - PR") na origem e no destino para ela entrar no mapa.
+                    Mudanças em andamento em que não deu para reconhecer a rota pelo endereço. Clique no lead e escreva a cidade e o estado (ex.: "Curitiba - PR") na origem e no destino para ela entrar no mapa.
                   </p>
                   {data.noRoute.length === 0 && <p className="text-sm text-muted-foreground py-2">Todas as mudanças têm rota.</p>}
                   <ul>
-                    {data.noRoute.map(({ deal, reason }) => (
-                      <li key={deal.id} className="text-xs py-1.5 border-t border-border first:border-t-0">
-                        <span className="font-medium text-card-foreground">{deal.nome}</span>
-                        <span className="text-muted-foreground"> · {deal.origem || '—'} → {deal.destino || '—'}</span>
-                        <div className="text-[11px] text-muted-foreground/80">
-                          {NO_ROUTE_TEXT[reason]}{deal.sellerName ? ` · ${deal.sellerName}` : ''}
-                        </div>
-                      </li>
-                    ))}
+                    {data.noRoute.map(({ deal, reason }) => {
+                      const open = onOpen(deal.id);
+                      const body = (
+                        <>
+                          <span className="font-medium text-card-foreground">{deal.nome}</span>
+                          <span className="text-muted-foreground"> · {deal.origem || '—'} → {deal.destino || '—'}</span>
+                          <div className="text-[11px] text-muted-foreground/80">
+                            {NO_ROUTE_TEXT[reason]}{deal.sellerName ? ` · ${deal.sellerName}` : ''}
+                          </div>
+                        </>
+                      );
+                      return (
+                        <li key={deal.id} className="text-xs border-t border-border first:border-t-0">
+                          {open ? (
+                            <button type="button" onClick={() => open(deal.id)} className="w-full text-left py-1.5 px-1 -mx-1 rounded-md hover:bg-muted/60 transition-colors" title="Abrir o lead para corrigir o endereço">
+                              {body}
+                            </button>
+                          ) : (
+                            <div className="py-1.5 px-1 -mx-1" title="Lead de outro vendedor: só ele ou o Head podem editar">{body}</div>
+                          )}
+                        </li>
+                      );
+                    })}
                   </ul>
                 </div>
               )}
@@ -287,8 +343,23 @@ const Mapa = () => {
           </div>
         )}
       </main>
+
+      <DealModal
+        deal={selectedDeal}
+        isOpen={!!selectedDeal}
+        onClose={() => setSelectedDeal(null)}
+        onSave={addDeal}
+        onUpdate={handleUpdate}
+        onDelete={handleDelete}
+      />
     </div>
   );
 };
+
+const Mapa = () => (
+  <CRMProvider>
+    <MapaInner />
+  </CRMProvider>
+);
 
 export default Mapa;
