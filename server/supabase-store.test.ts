@@ -41,6 +41,25 @@ function fakeDb(responses: Record<string, Array<{ data: unknown; error?: { messa
 const hasOp = (call: Call, name: string, ...args: unknown[]) =>
   call.ops.some(([op, a]) => op === name && args.every((x, i) => a[i] === x));
 
+describe("getDealSeller (dono do negócio para o repasse da conversa)", () => {
+  it("devolve o vendedor dono do negócio e ignora negócio na Lixeira", async () => {
+    const a = fakeDb({ deals: [{ data: { seller_id: "u-gabriel" } }], profiles: [{ data: { role: "vendedor" } }] });
+    expect(await createSdrStore(a.db).getDealSeller("d1")).toBe("u-gabriel");
+    expect(hasOp(a.calls[0], "is", "deleted_at", null)).toBe(true);
+
+    const gone = fakeDb({ deals: [{ data: null }] });
+    expect(await createSdrStore(gone.db).getDealSeller("d1")).toBeNull();
+  });
+
+  it("negócio parado com o Head não conta como 'tem vendedor' (a menos que o Head esteja no revezamento)", async () => {
+    const head = fakeDb({ deals: [{ data: { seller_id: "u-head" } }], profiles: [{ data: { role: "head" } }] });
+    expect(await createSdrStore(head.db).getDealSeller("d1")).toBeNull();
+
+    const headInPool = fakeDb({ deals: [{ data: { seller_id: "u-head" } }], profiles: [{ data: { role: "head" } }] });
+    expect(await createSdrStore(headInPool.db, { sellerPoolIds: ["u-head", "u-raufle"] }).getDealSeller("d1")).toBe("u-head");
+  });
+});
+
 describe("Lixeira (deals.deleted_at)", () => {
   it("findOpenDealByPhone só olha negócios que NÃO estão na Lixeira", async () => {
     const { db, calls } = fakeDb({ deals: [{ data: [{ id: "d1", telefone: "+55 31 98888-0001" }] }] });

@@ -19,6 +19,8 @@ export interface SdrConversation {
   /** Negócio do funil já ligado a esta conversa (null = ainda não criado). */
   deal_id: string | null;
   qualification: Record<string, unknown> | null;
+  /** Nome que o WhatsApp mostra para o contato (usado no aviso quando a IA ainda não tem o nome). */
+  contact_name?: string | null;
 }
 
 export interface HistoryMessage {
@@ -78,6 +80,8 @@ export interface SdrStore {
   pickNextSeller(): Promise<string | null>;
   /** Passa a conversa para o vendedor (o negócio criado em seguida nasce com ele). */
   assignConversation(conversationId: string, sellerId: string): Promise<void>;
+  /** Vendedor dono de um negócio (null se o negócio não existe ou está com o Head, que só distribui). */
+  getDealSeller(dealId: string): Promise<string | null>;
 }
 
 /** Dados que o aviso ao vendedor precisa. */
@@ -88,6 +92,8 @@ export interface NewLeadInfo {
   origem: string;
   destino: string;
   dataLabel: string;
+  /** "qualified" = lead novo completo (padrão); "handoff" = cliente pedindo atendimento, sem todos os dados. */
+  kind?: "qualified" | "handoff";
 }
 
 /** Mensagem FIXA e segura (sem nenhuma palavra do filtro de preço) para quando a resposta da IA é barrada. */
@@ -306,7 +312,7 @@ export async function processConversation(deps: SdrDeps, conversationId: string)
     usage = turn.usage;
     model = turn.model;
     if (turn.refusal) {
-      await failAndHandoff(store, conversationId, "A IA recusou responder esta conversa", usage, model);
+      await failAndHandoff(deps, conversationId, "A IA recusou responder esta conversa", usage, model);
       return "llm_refused";
     }
     output = turn.output;
@@ -316,15 +322,15 @@ export async function processConversation(deps: SdrDeps, conversationId: string)
     // Chave inválida ou sem saldo: desliga a IA para todos e avisa na própria conversa.
     if (kind === "auth" || kind === "billing") {
       await store.disableAiGlobally();
-      await failAndHandoff(store, conversationId, `IA desligada automaticamente: ${reason}`, null, model);
+      await failAndHandoff(deps, conversationId, `IA desligada automaticamente: ${reason}`, null, model);
     } else {
-      await failAndHandoff(store, conversationId, reason, null, model);
+      await failAndHandoff(deps, conversationId, reason, null, model);
     }
     return "llm_error";
   }
 
   if (!output) {
-    await failAndHandoff(store, conversationId, "A IA devolveu uma resposta fora do formato esperado", usage, model);
+    await failAndHandoff(deps, conversationId, "A IA devolveu uma resposta fora do formato esperado", usage, model);
     return "invalid_output";
   }
 
@@ -402,13 +408,13 @@ export async function processConversation(deps: SdrDeps, conversationId: string)
         console.error("[sdr] não consegui enviar a mensagem fixa:", err instanceof Error ? err.message : err);
       }
     }
-    await store.handoffToHuman(conversationId);
+    await handoff(deps, conversationId);
     return "blocked_price";
   }
 
   // 8) Sem texto para o cliente: só registra o encaminhamento, se houver.
   if (!output.reply) {
-    if (output.handoff) await store.handoffToHuman(conversationId);
+    if (output.handoff) await handoff(deps, conversationId);
     return "draft_saved";
   }
 
@@ -451,13 +457,59 @@ export async function processConversation(deps: SdrDeps, conversationId: string)
         whatsappMessageId: null,
         payload,
       });
-      await store.handoffToHuman(conversationId);
+      await handoff(deps, conversationId);
       return "send_failed";
     }
   }
 
-  if (output.handoff) await store.handoffToHuman(conversationId);
+  if (output.handoff) await handoff(deps, conversationId);
   return outcome;
+}
+
+/**
+ * A conversa passa para atendimento humano e SEMPRE fica com um vendedor, que é avisado no WhatsApp.
+ * Antes, só o lead novo e completo tinha dono e aviso: cliente antigo, reclamação ou lead incompleto
+ * virava "humano" sem ninguém responsável e ninguém sabia (ex.: 30 conversas em 10 dias).
+ *
+ * - Já tem responsável: nada a fazer (ele já sabe; o lead novo também cai aqui depois de avisado).
+ * - Cliente com negócio de um vendedor: a conversa vai para o dono do negócio.
+ * - Senão: vendedor da vez no revezamento (e o negócio, se houver, acompanha a conversa).
+ * Falha aqui nunca derruba a conversa.
+ */
+async function handoff(deps: SdrDeps, conversationId: string): Promise<void> {
+  const { store } = deps;
+  await store.handoffToHuman(conversationId);
+  if (!deps.autoAssign) return;
+  try {
+    const conversation = await store.getConversation(conversationId);
+    if (!conversation || conversation.assigned_seller_id) return;
+
+    let sellerId = conversation.deal_id ? await store.getDealSeller(conversation.deal_id) : null;
+    const dealOwnerKnown = sellerId !== null;
+    if (!sellerId) sellerId = await store.pickNextSeller();
+    if (!sellerId) return;
+
+    await store.assignConversation(conversationId, sellerId);
+    // Negócio parado com o Head: segue a conversa para o vendedor (igual ao lead novo). Se já era de um vendedor, não muda.
+    if (conversation.deal_id && !dealOwnerKnown) await store.syncDealOwner(conversationId);
+    if (!deps.notifySeller) return;
+
+    const known = toKnown(conversation.qualification);
+    const result = await deps.notifySeller({
+      sellerId,
+      conversationId,
+      nome: known.nome || conversation.contact_name?.trim() || "",
+      origem: known.origem || "",
+      destino: known.destino || "",
+      dataLabel: known.data_mudanca || "",
+      kind: "handoff",
+    });
+    if (result && result.outcome !== "sent_text" && result.outcome !== "sent_template") {
+      console.error(`[sdr] aviso de atendimento não saiu: ${result.outcome}${result.error ? ` — ${result.error}` : ""}`);
+    }
+  } catch (err) {
+    console.error("[sdr] não consegui escolher/avisar o vendedor no repasse:", err instanceof Error ? err.message : err);
+  }
 }
 
 /** Liga a conversa a um negócio aberto do mesmo telefone ou cria um novo (sem valor nem tipo de serviço). */
@@ -507,13 +559,13 @@ async function createOrLinkDeal(
 }
 
 async function failAndHandoff(
-  store: SdrStore,
+  deps: SdrDeps,
   conversationId: string,
   reason: string,
   usage: { inputTokens: number; outputTokens: number } | null,
   model: string,
 ) {
-  await store.insertAiMessage({
+  await deps.store.insertAiMessage({
     conversationId,
     content: null,
     status: "failed",
@@ -521,7 +573,7 @@ async function failAndHandoff(
     whatsappMessageId: null,
     payload: { model, usage },
   });
-  await store.handoffToHuman(conversationId);
+  await handoff(deps, conversationId);
 }
 
 function toKnown(q: Record<string, unknown> | null): Partial<Record<QualificationKey, string>> {

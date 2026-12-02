@@ -299,7 +299,7 @@ export function createSdrStore(db: SupabaseClient, options: SdrStoreOptions = {}
     async getConversation(id) {
       const { data, error } = await db
         .from("crm_conversations")
-        .select("id, wa_id, telefone_norm, status, ai_enabled, assigned_seller_id, deal_id, qualification")
+        .select("id, wa_id, telefone_norm, status, ai_enabled, assigned_seller_id, deal_id, qualification, contact_name")
         .eq("id", id)
         .maybeSingle();
       if (error) throw new Error(`buscar conversa: ${error.message}`);
@@ -496,6 +496,18 @@ export function createSdrStore(db: SupabaseClient, options: SdrStoreOptions = {}
       const lastSeller = (deals?.[0]?.seller_id as string | undefined) ?? null;
       const index = lastSeller ? ids.indexOf(lastSeller) : -1;
       return ids[(index + 1) % ids.length];
+    },
+
+    async getDealSeller(dealId) {
+      const { data: deal, error } = await db.from(TABLES.deals).select("seller_id").eq("id", dealId).is("deleted_at", null).maybeSingle();
+      if (error) throw new Error(`ler dono do negócio: ${error.message}`);
+      const sellerId = (deal?.seller_id as string | undefined) ?? null;
+      if (!sellerId) return null;
+      // Negócio parado com o Head (que só distribui) não conta como "tem vendedor", a menos que o Head esteja no revezamento.
+      const { data: profile, error: profileError } = await db.from(TABLES.profiles).select("role").eq("id", sellerId).maybeSingle();
+      if (profileError) throw new Error(`ler perfil do dono do negócio: ${profileError.message}`);
+      const inPool = (options.sellerPoolIds ?? []).includes(sellerId);
+      return profile?.role === "vendedor" || inPool ? sellerId : null;
     },
 
     async assignConversation(conversationId, sellerId) {

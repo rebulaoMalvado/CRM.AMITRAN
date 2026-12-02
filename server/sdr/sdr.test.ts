@@ -208,6 +208,8 @@ function makeDeps(opts: {
   nextSeller?: string | null;
   autoAssign?: boolean;
   notifySeller?: SdrDeps["notifySeller"];
+  /** Vendedor dono do negócio ligado à conversa (null = negócio com o Head). */
+  dealSeller?: string | null;
 } = {}) {
   const calls = {
     inserted: [] as Array<Parameters<SdrStore["insertAiMessage"]>[0]>,
@@ -245,12 +247,20 @@ function makeDeps(opts: {
       calls.created.push(input);
       return "deal-novo";
     },
-    linkDeal: async (conversationId, dealId) => void calls.linked.push([conversationId, dealId]),
+    linkDeal: async (conversationId, dealId) => {
+      calls.linked.push([conversationId, dealId]);
+      if (conv) conv.deal_id = dealId;
+    },
     fillDealGaps: async (dealId, data) => void calls.filled.push([dealId, data]),
     syncDealOwner: async (conversationId) => void calls.synced.push(conversationId),
     getLatestInboundAt: async () => (opts.latestInbound ? opts.latestInbound() : "2026-10-01T14:00:00Z"),
     pickNextSeller: async () => (opts.nextSeller === undefined ? null : opts.nextSeller),
-    assignConversation: async (conversationId, sellerId) => void calls.assigned.push([conversationId, sellerId]),
+    assignConversation: async (conversationId, sellerId) => {
+      calls.assigned.push([conversationId, sellerId]);
+      // Igual ao banco real: só vale se a conversa ainda estiver sem dono.
+      if (conv && !conv.assigned_seller_id) conv.assigned_seller_id = sellerId;
+    },
+    getDealSeller: async () => opts.dealSeller ?? null,
   };
   const generate = vi.fn(
     opts.llm ??
@@ -791,13 +801,15 @@ describe("distribuição automática do lead e aviso ao vendedor", () => {
     expect(t.calls.inserted[0].payload).toMatchObject({ deal: "created" });
   });
 
-  it("cliente que já tem negócio aberto: só liga, não sorteia vendedor e não avisa", async () => {
+  it("cliente que já tem negócio aberto de um vendedor: só liga o negócio e a conversa vai para o dono dele, que é avisado", async () => {
     const notify = vi.fn(async () => {});
-    const t = makeDeps({ createDeals: true, autoAssign: true, nextSeller: "u-gabriel", existingDeal: "deal-antigo", notifySeller: notify, llm: async () => qualified() });
+    const t = makeDeps({ createDeals: true, autoAssign: true, nextSeller: "u-gabriel", existingDeal: "deal-antigo", dealSeller: "u-raufle", notifySeller: notify, llm: async () => qualified() });
     await processConversation(t.deps, CONV);
-    expect(t.calls.assigned).toHaveLength(0);
     expect(t.calls.linked).toEqual([[CONV, "deal-antigo"]]);
-    expect(notify).not.toHaveBeenCalled();
+    expect(t.calls.assigned).toEqual([[CONV, "u-raufle"]]); // não sorteia: vai para quem já negocia com ele
+    expect(t.calls.synced).toHaveLength(0); // o negócio que já existia NÃO muda de dono
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ sellerId: "u-raufle", kind: "handoff" }));
   });
 
   it("se criar o negócio falhar, não avisa ninguém", async () => {
@@ -805,6 +817,103 @@ describe("distribuição automática do lead e aviso ao vendedor", () => {
     const t = makeDeps({ createDeals: true, autoAssign: true, nextSeller: "u-gabriel", createDealFails: true, notifySeller: notify, llm: async () => qualified() });
     await processConversation(t.deps, CONV);
     expect(notify).not.toHaveBeenCalled();
+  });
+});
+
+describe("repasse para humano: sempre fica com um vendedor e ele é avisado", () => {
+  const handoffOnly = () => out({ reply: "Vou passar para um consultor da Amitran.", handoff: true, handoff_reason: "Cliente pediu atendimento" });
+  const base = { autoAssign: true, llm: async () => handoffOnly() };
+
+  it("conversa sem dono e sem lead completo vai para o vendedor da vez e ele é avisado", async () => {
+    const notify = vi.fn(async () => {});
+    const t = makeDeps({ ...base, nextSeller: "u-gabriel", notifySeller: notify, conversation: { contact_name: "Cliente Antigo" } });
+    await processConversation(t.deps, CONV);
+    expect(t.calls.handoffs).toBe(1);
+    expect(t.calls.assigned).toEqual([[CONV, "u-gabriel"]]);
+    expect(notify).toHaveBeenCalledWith({
+      sellerId: "u-gabriel",
+      conversationId: CONV,
+      nome: "Cliente Antigo",
+      origem: "",
+      destino: "",
+      dataLabel: "",
+      kind: "handoff",
+    });
+  });
+
+  it("usa os dados que a IA já tinha juntado (nome, origem, destino)", async () => {
+    const notify = vi.fn(async () => {});
+    const t = makeDeps({
+      ...base,
+      nextSeller: "u-gabriel",
+      notifySeller: notify,
+      conversation: { contact_name: "Zap", qualification: { nome: "Maria", origem: "BH", destino: "Contagem" } },
+    });
+    await processConversation(t.deps, CONV);
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ nome: "Maria", origem: "BH", destino: "Contagem", kind: "handoff" }));
+  });
+
+  it("cliente com negócio de um vendedor: a conversa vai para o dono do negócio (sem sortear) e ele é avisado", async () => {
+    const notify = vi.fn(async () => {});
+    const t = makeDeps({ ...base, nextSeller: "u-outro", notifySeller: notify, conversation: { deal_id: "deal-1" }, dealSeller: "u-gabriel" });
+    await processConversation(t.deps, CONV);
+    expect(t.calls.assigned).toEqual([[CONV, "u-gabriel"]]);
+    expect(t.calls.synced).toHaveLength(0);
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ sellerId: "u-gabriel", kind: "handoff" }));
+  });
+
+  it("negócio parado com o Head: a conversa vai para o vendedor da vez e o negócio acompanha", async () => {
+    const notify = vi.fn(async () => {});
+    const t = makeDeps({ ...base, nextSeller: "u-raufle", notifySeller: notify, conversation: { deal_id: "deal-1" }, dealSeller: null });
+    await processConversation(t.deps, CONV);
+    expect(t.calls.assigned).toEqual([[CONV, "u-raufle"]]);
+    expect(t.calls.synced).toEqual([CONV]);
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ sellerId: "u-raufle" }));
+  });
+
+  it("conversa que já tem responsável não é redistribuída nem avisada de novo", async () => {
+    const notify = vi.fn(async () => {});
+    const t = makeDeps({ ...base, nextSeller: "u-outro", notifySeller: notify, conversation: { assigned_seller_id: "u-raufle" } });
+    await processConversation(t.deps, CONV);
+    expect(t.calls.handoffs).toBe(1);
+    expect(t.calls.assigned).toHaveLength(0);
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it("lead novo e completo avisa uma vez só (o repasse do final não repete o aviso)", async () => {
+    const notify = vi.fn(async () => {});
+    const t = makeDeps({ createDeals: true, autoAssign: true, nextSeller: "u-gabriel", notifySeller: notify, llm: async () => out({ reply: "Perfeito, Maria!", handoff: true, handoff_reason: "Lead qualificado", qualification: FULL_Q }) });
+    await processConversation(t.deps, CONV);
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(t.calls.assigned).toEqual([[CONV, "u-gabriel"]]);
+  });
+
+  it("falha da IA (recusa, resposta inválida, erro) também deixa a conversa com um vendedor avisado", async () => {
+    const notify = vi.fn(async () => {});
+    const refused = makeDeps({ autoAssign: true, nextSeller: "u-gabriel", notifySeller: notify, llm: async () => ({ output: null, refusal: true, model: "m", usage: { inputTokens: 1, outputTokens: 1 } }) });
+    expect(await processConversation(refused.deps, CONV)).toBe("llm_refused");
+    expect(refused.calls.assigned).toEqual([[CONV, "u-gabriel"]]);
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  it("com a distribuição desligada, sem vendedores ou sem aviso configurado, a conversa só passa para humano", async () => {
+    const notify = vi.fn(async () => {});
+    const off = makeDeps({ llm: base.llm, autoAssign: false, nextSeller: "u-gabriel", notifySeller: notify });
+    await processConversation(off.deps, CONV);
+    expect(off.calls.assigned).toHaveLength(0);
+    const none = makeDeps({ ...base, nextSeller: null, notifySeller: notify });
+    expect(await processConversation(none.deps, CONV)).toBe("draft_saved");
+    expect(none.calls.assigned).toHaveLength(0);
+    const quiet = makeDeps({ ...base, nextSeller: "u-gabriel" });
+    await processConversation(quiet.deps, CONV);
+    expect(quiet.calls.assigned).toEqual([[CONV, "u-gabriel"]]); // escolhe o dono mesmo sem aviso
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it("se escolher ou avisar falhar, a conversa segue normalmente", async () => {
+    const t = makeDeps({ ...base, nextSeller: "u-gabriel", notifySeller: async () => { throw new Error("whatsapp fora do ar"); } });
+    expect(await processConversation(t.deps, CONV)).toBe("draft_saved");
+    expect(t.calls.handoffs).toBe(1);
   });
 });
 

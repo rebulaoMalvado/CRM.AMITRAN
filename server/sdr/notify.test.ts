@@ -63,6 +63,16 @@ describe("notifySeller", () => {
     expect(await notifySeller(without.deps, "u-raufle", lead)).toBe("window_closed_no_template");
   });
 
+  it("aviso de atendimento (sem lead completo) tem texto próprio e não diz que o lead está pronto", async () => {
+    const t = makeDeps();
+    await notifySeller(t.deps, "u-raufle", { ...lead, kind: "handoff", origem: "", destino: "" });
+    const body = (t.sendText.mock.calls[0] as unknown as [string, string])[1];
+    expect(body).toContain("Cliente pedindo atendimento");
+    expect(body).not.toContain("prontinho");
+    expect(body).toContain("Origem: não informado");
+    expect(body).toContain("/conversas?conversa=conv-1");
+  });
+
   it("texto recusado pela Meta (janela já fechada lá): tenta o modelo", async () => {
     const t = makeDeps({ textOk: false, templateName: "novo_lead_qualificado" });
     expect(await notifySeller(t.deps, "u-raufle", lead)).toBe("sent_template");
