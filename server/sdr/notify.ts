@@ -11,6 +11,8 @@ export interface LeadNotice {
   destino: string;
   /** Data do jeito que o cliente falou (ex.: "dia 15 de novembro"). */
   dataLabel: string;
+  /** "handoff" = cliente pedindo atendimento sem todos os dados de lead (o texto muda; o modelo da Meta é o mesmo). */
+  kind?: "qualified" | "handoff";
 }
 
 /** Conversa do VENDEDOR com o número da empresa (se ele já escreveu alguma vez). */
@@ -59,8 +61,9 @@ export function parseSellerPhones(raw: string | undefined): Record<string, strin
 
 /** Texto livre (só dentro da janela de 24h do vendedor). */
 export function buildText(lead: LeadNotice, crmUrl: string): string {
+  const handoff = lead.kind === "handoff";
   return [
-    "Segue novo lead qualificado prontinho pro fechamento:",
+    handoff ? "Cliente pedindo atendimento (ainda sem todos os dados de lead). A conversa agora é sua:" : "Segue novo lead qualificado prontinho pro fechamento:",
     "",
     `Cliente: ${oneLine(lead.nome)}`,
     `Origem: ${oneLine(lead.origem)}`,
@@ -69,7 +72,7 @@ export function buildText(lead: LeadNotice, crmUrl: string): string {
     "",
     `Abrir a conversa: ${crmUrl}/conversas?conversa=${lead.conversationId}`,
     "",
-    "Sem pressão? É OBRIGATÓRIO fechar! CHAMA! 🔥",
+    handoff ? "O cliente está esperando. CHAMA! 🔥" : "Sem pressão? É OBRIGATÓRIO fechar! CHAMA! 🔥",
   ].join("\n");
 }
 
