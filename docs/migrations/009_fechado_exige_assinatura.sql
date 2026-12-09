@@ -7,6 +7,7 @@
 --    Quem já está "fechado" não é afetado; só quem ENTRA em fechado.
 -- 2) Tabela aprovacoes_fechamento: o pedido do vendedor e a decisão do Head (fica o registro de quem aprovou, quando e por quê).
 -- 3) Função decidir_fechamento: só o Head chama; se aprova, move o negócio para fechado na mesma hora.
+-- APLICADO em 2026-12-09 (migration "fechado_exige_assinatura").
 
 begin;
 
