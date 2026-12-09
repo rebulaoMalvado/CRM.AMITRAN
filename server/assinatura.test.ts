@@ -435,7 +435,7 @@ describe("ordem de serviço: HTML e dados", () => {
     const html = buildOsHtml({ ...os, cliente: "<script>alert(1)</script> Maria", observacoes: "linha 1\nlinha 2" });
     expect(html).not.toContain("<script>alert");
     expect(html).toContain("&lt;script&gt;");
-    for (const t of ["ORDEM DE SERVIÇO".slice(0, 0), "Ordem de Serviço", "Belo Horizonte - MG", "Curitiba - PR", "23/12/2026", "R$", "Atenção", "conferência detalhada"]) expect(html).toContain(t);
+    for (const t of ["Ordem de Serviço", "Belo Horizonte - MG", "Curitiba - PR", "23/12/2026", "R$", "Conforme contrato:", "financeiro@maxtran.com.br", "em até 48 horas após a entrega", "apenas se responsabiliza por serviços executados pelos próprios funcionários", "conferência detalhada", "Declaro ter recebido em perfeita ordem e quantidade os volumes da mudança realizada."]) expect(html).toContain(t);
     expect(html).toContain("linha 1<br>linha 2");
   });
 

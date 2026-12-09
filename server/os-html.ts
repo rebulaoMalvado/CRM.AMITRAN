@@ -1,5 +1,5 @@
 import { COMPANY } from "./company.js";
-import { ATENCAO_OS, type OsForm } from "../src/lib/os.js";
+import { CONFORME_CONTRATO, DECLARACAO_OK, type OsForm } from "../src/lib/os.js";
 
 const esc = (s: string) =>
   s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/\n/g, "<br>");
@@ -27,7 +27,8 @@ export function buildOsHtml(os: OsForm): string {
   .band { background: #e5e7eb; font-weight: 700; text-align: center; border: 1px solid #9ca3af; padding: 4px; margin: 8px 0 0; }
   .atencao { margin-top: 6px; border: 1px solid #9ca3af; padding: 6px 8px; }
   .atencao h2 { margin: 0 0 4px; text-align: center; font-size: 12px; }
-  .atencao p { margin: 2px 0; }
+  .atencao p { margin: 3px 0; }
+  .atencao .decl { margin-top: 8px; font-weight: 700; }
   .obs { min-height: 22mm; }
 </style></head>
 <body><div class="page">
@@ -65,8 +66,9 @@ export function buildOsHtml(os: OsForm): string {
   <table>${row("Responsável pela venda", val(os.responsavelVenda))}</table>
 
   <div class="atencao">
-    <h2>Atenção</h2>
-    ${ATENCAO_OS.map((t) => `<p>${esc(t)}</p>`).join("")}
+    <h2>Conforme contrato:</h2>
+    ${CONFORME_CONTRATO.map((t) => `<p>${esc(t)}</p>`).join("")}
+    <p class="decl">${esc(DECLARACAO_OK)}</p>
   </div>
 </div></body></html>`;
 }

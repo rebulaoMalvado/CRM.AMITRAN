@@ -127,6 +127,7 @@ describe('página pública de assinatura', () => {
       verAssinatura.mockResolvedValueOnce(vistaOs);
       await render();
       expect(container.textContent).toContain('Como você recebeu a mudança?');
+      expect(container.querySelector('[data-testid="conforme-contrato"]')?.textContent).toContain('48 horas');
       await preencher();
       expect(button('Confirmar e assinar').disabled).toBe(true); // falta escolher
       await act(async () => radio(0).click());

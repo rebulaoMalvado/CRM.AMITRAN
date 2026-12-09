@@ -4,6 +4,7 @@ import { Camera, CheckCircle2, FileText, Loader2, X } from 'lucide-react';
 import SignaturePad from '@/components/crm/SignaturePad';
 import { assinarDocumento, verAssinatura, type AssinaturaVista } from '@/lib/whatsapp-api';
 import { fotoParaJpeg } from '@/lib/image';
+import { CONFORME_CONTRATO } from '@/lib/os';
 
 const MAX_FOTOS = 5;
 
@@ -154,6 +155,10 @@ export default function Assinar() {
           <h2 className="text-base font-bold text-card-foreground">{isOs ? 'Confirmar o recebimento' : 'Assinar'}</h2>
           {isOs && (
             <div className="space-y-2" data-testid="os-resultado">
+              <div className="rounded-lg bg-muted/50 p-3 text-xs text-muted-foreground space-y-1" data-testid="conforme-contrato">
+                <p className="font-semibold text-card-foreground">Conforme contrato:</p>
+                {CONFORME_CONTRATO.map(t => <p key={t}>{t}</p>)}
+              </div>
               <p className="text-sm text-card-foreground">Como você recebeu a mudança?</p>
               <label className={'flex items-start gap-2 rounded-lg border p-3 text-sm ' + (resultado === 'ok' ? 'border-primary bg-accent/40' : 'border-border')}>
                 <input type="radio" name="resultado" checked={resultado === 'ok'} onChange={() => setResultado('ok')} className="mt-1" />

@@ -30,12 +30,11 @@ export interface OsForm {
 export const SERVICO_PADRAO =
   'Transporte de bens e utensílios usados conforme endereços acima / Transporte de móveis e utensílios domésticos usados de sua propriedade';
 
-/** Avisos da ficha (os mesmos do papel). */
-export const ATENCAO_OS = [
-  'É de inteira responsabilidade do cliente a ocorrência de avarias ou falta de objetos que, por conveniência do cliente, permaneçam embalados.',
-  'Caso o cliente deseje ficar com algum material de embalagem, deverá fazer um depósito no valor do material retido.',
+/** Cláusulas "Conforme contrato" que vão na ficha e aparecem para o cliente antes de assinar. */
+export const CONFORME_CONTRATO = [
+  'Prazo para quaisquer reclamações relacionadas a avarias, a formalização deverá ser feita no financeiro@maxtran.com.br com fotos/vídeos dos itens avariados em até 48 horas após a entrega da mudança.',
   'A empresa apenas se responsabiliza por serviços executados pelos próprios funcionários.',
-  'Solicitamos a conferência detalhada de todos os bens e que quaisquer ocorrências sejam relacionadas neste documento, no campo de observações.',
+  'Solicitamos a conferência detalhada de todos os bens e relacionar neste documento, no campo de observações, quaisquer ocorrências.',
 ];
 
 export const DECLARACAO_OK = 'Declaro ter recebido em perfeita ordem e quantidade os volumes da mudança realizada.';
