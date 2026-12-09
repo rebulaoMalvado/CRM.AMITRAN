@@ -54,7 +54,7 @@ export function buildOsHtml(os: OsForm): string {
 
   <div class="band">CONDIÇÃO DE PAGAMENTO</div>
   <table>
-    ${row("Valor do frete", brl(os.valorFrete))}
+    ${row("Valor da mudança", brl(os.valorMudanca))}
     ${row("Parcelas", parcelas)}
   </table>
 

@@ -12,6 +12,8 @@ export interface AssinaturaLinha {
   expira_em: string;
   assinada_em: string | null;
   assinante_nome: string | null;
+  /** Trilha da assinatura; na ordem de serviço traz a avaliação do cliente. */
+  evidencia: { avaliacao?: { comercial: number; operacao: number; voltaria: number }; sugestoes?: string | null } | null;
 }
 
 const STATUS: Record<AssinaturaLinha['status'], { texto: string; classe: string }> = {
@@ -57,7 +59,7 @@ export default function AssinaturaPainel({
     queryFn: async () => {
       const { data, error } = await supabase
         .from('assinaturas')
-        .select('id, status, created_at, expira_em, assinada_em, assinante_nome')
+        .select('id, status, created_at, expira_em, assinada_em, assinante_nome, evidencia')
         .eq('deal_id', dealId)
         .eq('tipo', tipo)
         .order('created_at', { ascending: false })
@@ -135,6 +137,14 @@ export default function AssinaturaPainel({
               ? `${new Date(a.assinada_em).toLocaleString('pt-BR')} · ${a.assinante_nome ?? ''}`
               : `gerado em ${new Date(a.created_at).toLocaleString('pt-BR')}`}
           </span>
+          {a.evidencia?.avaliacao && (
+            <span className="text-muted-foreground" data-testid="avaliacao-cliente">
+              Comercial {a.evidencia.avaliacao.comercial}/5 · Operação {a.evidencia.avaliacao.operacao}/5 · Voltaria {a.evidencia.avaliacao.voltaria}/10
+            </span>
+          )}
+          {a.evidencia?.sugestoes && (
+            <span className="basis-full text-muted-foreground" data-testid="sugestoes-cliente">Sugestões: {a.evidencia.sugestoes}</span>
+          )}
           {a.status !== 'cancelada' && (
             <button onClick={() => abrir(a.id)} className="text-primary underline">
               {a.status === 'assinada' ? 'Abrir PDF assinado' : 'Abrir PDF enviado'}

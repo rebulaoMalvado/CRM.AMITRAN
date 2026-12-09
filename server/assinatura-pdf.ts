@@ -1,10 +1,5 @@
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from "pdf-lib";
 
-export interface Foto {
-  bytes: Uint8Array;
-  mime: "image/jpeg" | "image/png";
-}
-
 export interface Comprovante {
   /** Título da página (ex.: "PÁGINA DE ASSINATURA" ou "TERMO DE RECEBIMENTO"). */
   titulo: string;
@@ -20,10 +15,10 @@ export interface Comprovante {
   /** Rótulo do bloco da declaração (ex.: "DECLARAÇÃO DE ACEITE"). */
   declaracaoTitulo: string;
   aceiteTexto: string;
-  /** Só na ordem de serviço recebida com ressalvas. */
-  ressalvas?: string;
-  /** Fotos das ressalvas (cada uma vira uma figura no final). */
-  fotos?: Foto[];
+  /** Só na ordem de serviço: avaliação do atendimento. */
+  avaliacao?: { comercial: number; operacao: number; voltaria: number };
+  /** Sugestões escritas pelo cliente (opcional). */
+  sugestoes?: string;
   protocolo: string;
   empresa: string;
   /** PNG da assinatura desenhada. */
@@ -84,7 +79,7 @@ export async function appendComprovante(original: Uint8Array, info: Comprovante)
   const ink = rgb(0.1, 0.12, 0.16);
   const muted = rgb(0.4, 0.43, 0.5);
 
-  /** Garante espaço na página; se não couber, abre outra (texto longo de ressalvas não pode sair cortado). */
+  /** Garante espaço na página; se não couber, abre outra. */
   const need = (h: number) => {
     if (y - h >= bottom) return;
     page = pdf.addPage(A4);
@@ -123,10 +118,16 @@ export async function appendComprovante(original: Uint8Array, info: Comprovante)
   field("Protocolo", info.protocolo);
 
   label(info.declaracaoTitulo);
-  text(info.aceiteTexto, { size: 10.5, gap: info.ressalvas ? 4 : 10 });
-  if (info.ressalvas) {
-    label("Ressalvas descritas pelo cliente");
-    text(info.ressalvas, { size: 10.5, gap: 10 });
+  text(info.aceiteTexto, { size: 10.5, gap: 10 });
+  if (info.avaliacao) {
+    label("Avaliação do atendimento");
+    text(`Comercial: ${info.avaliacao.comercial} de 5 estrelas`, { size: 10.5 });
+    text(`Operação: ${info.avaliacao.operacao} de 5 estrelas`, { size: 10.5 });
+    text(`Voltaria a fazer a mudança com a Amitran: ${info.avaliacao.voltaria} de 10`, { size: 10.5, gap: info.sugestoes ? 4 : 10 });
+    if (info.sugestoes) {
+      label("Sugestões do cliente");
+      text(info.sugestoes, { size: 10.5, gap: 10 });
+    }
   }
 
   const img = await pdf.embedPng(info.assinaturaPng);
@@ -152,28 +153,6 @@ export async function appendComprovante(original: Uint8Array, info: Comprovante)
     "Assinatura eletrônica simples, nos termos da Lei 14.063/2020 e do art. 10, §2º, da MP 2.200-2/2001. A integridade do documento pode ser conferida pelo hash acima.",
     { size: 8, color: muted },
   );
-
-  // Fotos das ressalvas: uma por bloco, até 2 por página.
-  const fotos = info.fotos ?? [];
-  for (let i = 0; i < fotos.length; i++) {
-    const foto = fotos[i];
-    const image = foto.mime === "image/png" ? await pdf.embedPng(foto.bytes) : await pdf.embedJpg(foto.bytes);
-    const boxW = width;
-    const boxH = 330;
-    if (i % 2 === 0) {
-      page = pdf.addPage(A4);
-      y = top;
-      page.drawText(`FOTOS DAS RESSALVAS · ${safe(info.cliente)} · protocolo ${info.protocolo}`, { x: left, y, size: 8, font: bold, color: muted });
-      y -= 18;
-    }
-    const k = Math.min(boxW / image.width, boxH / image.height, 1);
-    const iw = image.width * k;
-    const ih = image.height * k;
-    page.drawText(`Foto ${i + 1}`, { x: left, y, size: 8, font: regular, color: muted });
-    y -= 6;
-    page.drawImage(image, { x: left + (boxW - iw) / 2, y: y - ih, width: iw, height: ih });
-    y -= boxH + 20;
-  }
 
   return pdf.save();
 }

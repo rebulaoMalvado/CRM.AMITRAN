@@ -36,7 +36,7 @@ export default function OrdemServicoModal({ deal, isOpen, onClose }: { deal: Dea
     equipe: '',
     tipoMudanca: '',
     servico: SERVICO_PADRAO,
-    valorFrete: Number(deal.valor) || 0,
+    valorMudanca: Number(deal.valor) || 0,
     parcelas: [],
     observacoes: '',
     responsavelVenda: vendedor,
@@ -119,7 +119,7 @@ export default function OrdemServicoModal({ deal, isOpen, onClose }: { deal: Dea
           <label>Data de embalagem<input type="date" className={input} value={form.dataEmbalagem} onChange={e => set('dataEmbalagem', e.target.value)} /></label>
           <label>Data de coleta<input type="date" className={input} value={form.dataColeta} onChange={e => set('dataColeta', e.target.value)} /></label>
           <label>Data de entrega<input type="date" className={input} value={form.dataEntrega} onChange={e => set('dataEntrega', e.target.value)} /></label>
-          <label>Valor do frete (R$)<input type="number" min={0} step="0.01" className={input} value={form.valorFrete} onChange={e => set('valorFrete', Number(e.target.value) || 0)} /></label>
+          <label>Valor da mudança (R$)<input type="number" min={0} step="0.01" className={input} value={form.valorMudanca} onChange={e => set('valorMudanca', Number(e.target.value) || 0)} /></label>
           <label className="sm:col-span-2">Parcelas (uma por linha)
             <textarea rows={3} className={input} value={form.parcelas.join('\n')} onChange={e => set('parcelas', e.target.value.split('\n').filter(l => l.trim()))} />
           </label>
