@@ -1,6 +1,7 @@
 {
   "installCommand": "npm install --legacy-peer-deps",
   "rewrites": [
+    { "source": "/api/proposta/pdf", "destination": "/api/proposta/enviar?op=pdf" },
     { "source": "/((?!assets/|api/).*)", "destination": "/index.html" }
   ],
   "functions": {

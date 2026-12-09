@@ -118,7 +118,7 @@ async function authToken(): Promise<string> {
 
 /** O servidor gera o PDF da proposta (mesmo motor da impressão do Chrome) e devolve o arquivo. */
 export async function downloadPropostaPdf(dealId: string, form: PropostaForm): Promise<{ blob: Blob; filename: string }> {
-  const res = await fetch('/api/proposta/pdf', {
+  const res = await fetch('/api/proposta/enviar?op=pdf', {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: `Bearer ${await authToken()}` },
     body: JSON.stringify({ deal_id: dealId, form }),
