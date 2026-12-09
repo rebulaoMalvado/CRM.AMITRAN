@@ -1,0 +1,359 @@
+import { createHash, randomBytes } from "node:crypto";
+import { z } from "zod";
+import { COMPANY } from "./company.js";
+import type { PropostaForm } from "../src/lib/proposta.js";
+import { formSchema, type PropostaStore } from "./proposta-handler.js";
+import type { AuthUser } from "./send-handler.js";
+import { appendComprovante } from "./assinatura-pdf.js";
+
+/**
+ * Assinatura digital da proposta: o aceite do cliente vira o contrato.
+ *
+ * Duas partes:
+ *  - handleCreateAssinatura: o VENDEDOR (logado) gera o pedido. O servidor congela o que o cliente vai ver (PDF + dados),
+ *    guarda o PDF, e devolve um link único. Só o HASH do link fica no banco.
+ *  - handleAssinaturaPublic: o CLIENTE (sem login, só com o link) vê a proposta e assina. A assinatura grava a trilha
+ *    (data, hora, IP, aparelho, hash do documento) e devolve o PDF com a página de assinatura no fim.
+ */
+
+/** Versão do texto de aceite mostrado ao cliente. Se o texto mudar, suba a versão (vai junto na trilha). */
+export const ACEITE_VERSAO = "aceite-v1";
+export const ACEITE_TEXTO =
+  "Li a proposta e o contrato acima e aceito os termos. Declaro que sou o contratante (ou seu representante) e que os dados informados são verdadeiros.";
+
+const VALIDADE_DIAS = 15;
+const MAX_ASSINATURA_BYTES = 400 * 1024;
+const MIN_ASSINATURA_BYTES = 300;
+
+export type AssinaturaStatus = "pendente" | "visualizada" | "assinada" | "cancelada";
+
+export interface AssinaturaRow {
+  id: string;
+  deal_id: string;
+  tipo: "proposta" | "os";
+  status: AssinaturaStatus;
+  expira_em: string;
+  snapshot: PropostaForm;
+  pdf_path: string;
+  pdf_sha256: string;
+  assinada_em: string | null;
+  assinado_pdf_path: string | null;
+}
+
+export interface AssinaturaStore {
+  /** Pedidos ainda abertos (pendente/visualizada) deste negócio viram "cancelada": o link antigo deixa de valer. */
+  cancelOpen(dealId: string, tipo: "proposta" | "os", at: string): Promise<void>;
+  insert(row: {
+    id: string;
+    deal_id: string;
+    tipo: "proposta" | "os";
+    token_hash: string;
+    expira_em: string;
+    snapshot: PropostaForm;
+    pdf_path: string;
+    pdf_sha256: string;
+    created_by: string;
+  }): Promise<void>;
+  findByTokenHash(tokenHash: string): Promise<AssinaturaRow | null>;
+  findById(id: string): Promise<AssinaturaRow | null>;
+  /** pendente -> visualizada (e grava a 1ª visualização). Não mexe em quem já assinou ou foi cancelado. */
+  markViewed(id: string, at: string): Promise<void>;
+  /** Só assina quem ainda está pendente/visualizada. Devolve false se perdeu a corrida (já assinada/cancelada). */
+  sign(
+    id: string,
+    data: {
+      at: string;
+      nome: string;
+      cpf: string;
+      assinatura_path: string;
+      assinado_pdf_path: string;
+      assinado_pdf_sha256: string;
+      evidencia: Record<string, unknown>;
+    },
+  ): Promise<boolean>;
+}
+
+export interface AssinaturaFiles {
+  put(path: string, bytes: Uint8Array, contentType: string): Promise<void>;
+  get(path: string): Promise<Uint8Array>;
+  signedUrl(path: string, seconds: number): Promise<string>;
+}
+
+export interface CreateDeps {
+  authenticate: (jwt: string) => Promise<AuthUser | null>;
+  proposta: PropostaStore;
+  store: AssinaturaStore;
+  files: AssinaturaFiles;
+  renderPdf: (form: PropostaForm) => Promise<Uint8Array>;
+  /** Endereço do site (ex.: https://crm...), para montar o link. */
+  baseUrl: string;
+  now?: () => Date;
+  /** Só para teste. */
+  newToken?: () => string;
+  newId?: () => string;
+}
+
+export interface PublicDeps {
+  store: AssinaturaStore;
+  files: AssinaturaFiles;
+  now?: () => Date;
+  newId?: () => string;
+}
+
+const json = (body: Record<string, unknown>, status: number) =>
+  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
+
+export const sha256Hex = (bytes: Uint8Array | string): string => createHash("sha256").update(bytes).digest("hex");
+export const hashToken = (token: string): string => sha256Hex(token);
+/** 256 bits aleatórios: impossível de adivinhar. */
+export const randomToken = (): string => randomBytes(32).toString("base64url");
+
+/** CPF válido (dígitos verificadores). Aceita com ou sem pontuação; devolve só os 11 dígitos ou null. */
+export function normalizeCpf(input: string): string | null {
+  const d = input.replace(/\D/g, "");
+  if (d.length !== 11 || /^(\d)\1{10}$/.test(d)) return null;
+  const digit = (len: number) => {
+    let sum = 0;
+    for (let i = 0; i < len; i++) sum += Number(d[i]) * (len + 1 - i);
+    const r = (sum * 10) % 11;
+    return r === 10 ? 0 : r;
+  };
+  return digit(9) === Number(d[9]) && digit(10) === Number(d[10]) ? d : null;
+}
+
+export const formatCpf = (d: string): string => `${d.slice(0, 3)}.${d.slice(3, 6)}.${d.slice(6, 9)}-${d.slice(9)}`;
+
+/** data:image/png;base64,... -> bytes (só PNG de verdade, com tamanho razoável). */
+export function parsePngDataUrl(value: string): Uint8Array | null {
+  const m = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(value);
+  if (!m) return null;
+  const bytes = new Uint8Array(Buffer.from(m[1], "base64"));
+  if (bytes.length < MIN_ASSINATURA_BYTES || bytes.length > MAX_ASSINATURA_BYTES) return null;
+  const magic = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  return magic.every((b, i) => bytes[i] === b) ? bytes : null;
+}
+
+const clientIp = (request: Request): string => {
+  const fwd = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
+  return fwd || request.headers.get("x-real-ip") || "desconhecido";
+};
+
+// ---------------------------------------------------------------------------------------------
+// Vendedor: cria o pedido de assinatura
+// ---------------------------------------------------------------------------------------------
+const createSchema = z.object({ deal_id: z.string().uuid(), form: formSchema, mark_sent: z.boolean().optional() });
+
+/** POST /api/proposta/enviar?op=assinatura — gera o PDF, congela e devolve o link único. */
+export async function handleCreateAssinatura(request: Request, deps: CreateDeps): Promise<Response> {
+  const auth = request.headers.get("authorization") ?? "";
+  const jwt = auth.toLowerCase().startsWith("bearer ") ? auth.slice(7).trim() : "";
+  if (!jwt) return json({ error: "nao_autenticado", message: "Faça login." }, 401);
+  const user = await deps.authenticate(jwt);
+  if (!user) return json({ error: "nao_autenticado", message: "Sessão inválida ou expirada." }, 401);
+
+  let parsed;
+  try {
+    parsed = createSchema.safeParse(await request.json());
+  } catch {
+    return json({ error: "dados_invalidos", message: "Corpo da requisição inválido." }, 400);
+  }
+  if (!parsed.success) return json({ error: "dados_invalidos", message: "Dados da proposta inválidos." }, 400);
+  const { deal_id } = parsed.data;
+  const form = parsed.data.form as PropostaForm;
+
+  const deal = await deps.proposta.getDealAccess(deal_id);
+  // Sem permissão responde igual a "não existe".
+  if (!deal || (user.role !== "head" && deal.seller_id !== user.id)) {
+    return json({ error: "negocio_nao_encontrado", message: "Negócio não encontrado." }, 404);
+  }
+
+  let pdf: Uint8Array;
+  try {
+    pdf = await deps.renderPdf(form);
+  } catch (err) {
+    console.error("[assinatura/criar] falha ao gerar o PDF:", err instanceof Error ? err.message : err);
+    return json({ error: "pdf_falhou", message: "Não consegui gerar o PDF agora. Tente de novo em instantes." }, 502);
+  }
+
+  const now = (deps.now ?? (() => new Date()))();
+  const id = (deps.newId ?? (() => crypto.randomUUID()))();
+  const token = (deps.newToken ?? randomToken)();
+  const pdfPath = `${deal_id}/${id}.pdf`;
+  const expiraEm = new Date(now.getTime() + VALIDADE_DIAS * 86_400_000).toISOString();
+
+  await deps.files.put(pdfPath, pdf, "application/pdf");
+  // O link novo substitui o anterior (o conteúdo congelado é o que vale).
+  await deps.store.cancelOpen(deal_id, "proposta", now.toISOString());
+  await deps.store.insert({
+    id,
+    deal_id,
+    tipo: "proposta",
+    token_hash: hashToken(token),
+    expira_em: expiraEm,
+    snapshot: form,
+    pdf_path: pdfPath,
+    pdf_sha256: sha256Hex(pdf),
+    created_by: user.id,
+  });
+
+  // Gerar o link de assinatura conta como proposta enviada (igual ao envio do PDF): o funil avança sozinho.
+  if (parsed.data.mark_sent) await deps.proposta.markProposalSent(deal_id);
+
+  return json({ ok: true, id, link: `${deps.baseUrl.replace(/\/+$/, "")}/assinar/${token}`, expira_em: expiraEm }, 200);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Cliente: vê e assina (sem login; o link é o segredo)
+// ---------------------------------------------------------------------------------------------
+const publicSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("ver"), token: z.string().min(20).max(100) }),
+  z.object({
+    action: z.literal("assinar"),
+    token: z.string().min(20).max(100),
+    nome: z.string().max(120),
+    cpf: z.string().max(20),
+    aceite: z.literal(true),
+    assinatura: z.string().max(MAX_ASSINATURA_BYTES * 2),
+  }),
+]);
+
+const NOT_FOUND = () => json({ error: "link_invalido", message: "Link inválido. Peça um novo ao seu consultor." }, 404);
+
+/** O que o cliente pode ver da proposta (nunca o resto do negócio). */
+function resumo(form: PropostaForm) {
+  return {
+    cliente: form.nomeCliente,
+    tipo: form.tipo,
+    origem: form.origem,
+    destino: form.destino,
+    dataMudanca: form.dataMudanca,
+    prazoExecucao: form.prazoExecucao,
+    volumeEstimado: form.volumeEstimado,
+    valorMudanca: form.valorMudanca,
+    valorSeguro: form.valorSeguro,
+    total: form.total,
+    vendedor: form.nomeVendedor,
+  };
+}
+
+/** POST /api/whatsapp/assign?op=assinar — { action: "ver" | "assinar", token, ... } */
+export async function handleAssinaturaPublic(request: Request, deps: PublicDeps): Promise<Response> {
+  let parsed;
+  try {
+    parsed = publicSchema.safeParse(await request.json());
+  } catch {
+    return json({ error: "dados_invalidos", message: "Pedido inválido." }, 400);
+  }
+  if (!parsed.success) return json({ error: "dados_invalidos", message: "Confira os campos e tente de novo." }, 400);
+  const body = parsed.data;
+  const now = (deps.now ?? (() => new Date()))();
+
+  const row = await deps.store.findByTokenHash(hashToken(body.token));
+  if (!row) return NOT_FOUND();
+  if (row.status === "cancelada") {
+    return json({ error: "link_substituido", message: "Este link foi substituído por um mais novo. Peça o link atualizado ao seu consultor." }, 410);
+  }
+  const expirada = row.status !== "assinada" && new Date(row.expira_em).getTime() < now.getTime();
+  if (expirada) return json({ error: "link_expirado", message: "Este link expirou. Peça um novo ao seu consultor." }, 410);
+
+  if (body.action === "ver") {
+    if (row.status === "pendente") await deps.store.markViewed(row.id, now.toISOString());
+    const path = row.status === "assinada" && row.assinado_pdf_path ? row.assinado_pdf_path : row.pdf_path;
+    return json(
+      {
+        ok: true,
+        status: row.status === "pendente" ? "visualizada" : row.status,
+        resumo: resumo(row.snapshot),
+        pdf_url: await deps.files.signedUrl(path, 3600),
+        expira_em: row.expira_em,
+        assinada_em: row.assinada_em,
+        aceite_texto: ACEITE_TEXTO,
+      },
+      200,
+    );
+  }
+
+  // --- assinar ---
+  if (row.status === "assinada") return json({ error: "ja_assinada", message: "Esta proposta já foi assinada." }, 409);
+
+  const cpf = normalizeCpf(body.cpf);
+  if (!cpf) return json({ error: "cpf_invalido", message: "CPF inválido. Confira os números." }, 400);
+  const png = parsePngDataUrl(body.assinatura);
+  if (!png) return json({ error: "assinatura_invalida", message: "Desenhe sua assinatura no quadro." }, 400);
+  const nome = body.nome.trim().replace(/\s+/g, " ");
+  if (nome.length < 5 || nome.split(" ").length < 2) return json({ error: "nome_invalido", message: "Digite seu nome completo." }, 400);
+
+  const original = await deps.files.get(row.pdf_path);
+  // Confere que o arquivo guardado é o mesmo que foi congelado no envio.
+  if (sha256Hex(original) !== row.pdf_sha256) {
+    console.error("[assinatura/assinar] hash do PDF guardado não confere:", row.id);
+    return json({ error: "documento_alterado", message: "Não foi possível validar o documento. Peça um novo link ao seu consultor." }, 409);
+  }
+
+  const ip = clientIp(request);
+  const userAgent = request.headers.get("user-agent") ?? "desconhecido";
+  const protocolo = row.id.slice(0, 8).toUpperCase();
+  const signedPdf = await appendComprovante(original, {
+    documento: "Proposta e contrato de transporte",
+    cliente: row.snapshot.nomeCliente,
+    assinanteNome: nome,
+    assinanteCpf: formatCpf(cpf),
+    assinadaEm: now,
+    ip,
+    userAgent,
+    pdfSha256: row.pdf_sha256,
+    aceiteTexto: ACEITE_TEXTO,
+    protocolo,
+    empresa: COMPANY.name,
+    assinaturaPng: png,
+  });
+
+  const sigPath = `${row.deal_id}/${row.id}-assinatura.png`;
+  const signedPath = `${row.deal_id}/${row.id}-assinado.pdf`;
+  await deps.files.put(sigPath, png, "image/png");
+  await deps.files.put(signedPath, signedPdf, "application/pdf");
+
+  const ok = await deps.store.sign(row.id, {
+    at: now.toISOString(),
+    nome,
+    cpf,
+    assinatura_path: sigPath,
+    assinado_pdf_path: signedPath,
+    assinado_pdf_sha256: sha256Hex(signedPdf),
+    evidencia: { ip, user_agent: userAgent, aceite_versao: ACEITE_VERSAO, aceite_sha256: sha256Hex(ACEITE_TEXTO), pdf_sha256: row.pdf_sha256, protocolo },
+  });
+  if (!ok) return json({ error: "ja_assinada", message: "Esta proposta não pode mais ser assinada (já assinada ou substituída)." }, 409);
+
+  return json({ ok: true, status: "assinada", protocolo, assinada_em: now.toISOString(), pdf_url: await deps.files.signedUrl(signedPath, 3600) }, 200);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Vendedor: abre o PDF assinado de um pedido (o armazenamento é privado, então só o servidor entrega o link)
+// ---------------------------------------------------------------------------------------------
+export interface PdfDeps {
+  authenticate: (jwt: string) => Promise<AuthUser | null>;
+  proposta: PropostaStore;
+  store: AssinaturaStore;
+  files: AssinaturaFiles;
+}
+
+/** POST /api/whatsapp/assign?op=assinatura-pdf — { id } -> link temporário do PDF assinado (ou do original, se ainda não assinou). */
+export async function handleAssinaturaPdf(request: Request, deps: PdfDeps): Promise<Response> {
+  const auth = request.headers.get("authorization") ?? "";
+  const jwt = auth.toLowerCase().startsWith("bearer ") ? auth.slice(7).trim() : "";
+  if (!jwt) return json({ error: "nao_autenticado", message: "Faça login." }, 401);
+  const user = await deps.authenticate(jwt);
+  if (!user) return json({ error: "nao_autenticado", message: "Sessão inválida ou expirada." }, 401);
+
+  const parsed = z.object({ id: z.string().uuid() }).safeParse(await request.json().catch(() => null));
+  if (!parsed.success) return json({ error: "dados_invalidos", message: "Pedido inválido." }, 400);
+
+  const row = await deps.store.findById(parsed.data.id);
+  const deal = row ? await deps.proposta.getDealAccess(row.deal_id) : null;
+  // Sem permissão responde igual a "não existe".
+  if (!row || !deal || (user.role !== "head" && deal.seller_id !== user.id)) {
+    return json({ error: "nao_encontrado", message: "Documento não encontrado." }, 404);
+  }
+  const path = row.status === "assinada" && row.assinado_pdf_path ? row.assinado_pdf_path : row.pdf_path;
+  return json({ ok: true, assinado: row.status === "assinada", pdf_url: await deps.files.signedUrl(path, 600) }, 200);
+}

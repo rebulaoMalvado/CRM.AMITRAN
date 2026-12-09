@@ -160,3 +160,63 @@ export const fetchMapDeals = () => post<{ ok: true; deals: MapDealData[]; lost: 
 
 /** Programação (caminhões e equipe, dia a dia): só leitura. O servidor entrega a tela pronta, sem salários nem observações. */
 export const fetchProgramacao = () => post<{ ok: true } & ProgramacaoData>('/api/whatsapp/assign?op=programacao', {});
+
+// ---------------------------------------------------------------------------------------------
+// Assinatura digital da proposta
+// ---------------------------------------------------------------------------------------------
+/** O vendedor gera o link de assinatura (o servidor congela a proposta e guarda o PDF). */
+export async function createAssinatura(dealId: string, form: PropostaForm): Promise<{ id: string; link: string; expira_em: string }> {
+  const res = await fetch('/api/proposta/enviar?op=assinatura', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${await authToken()}` },
+    body: JSON.stringify({ deal_id: dealId, form, mark_sent: true }),
+  });
+  const json = (await res.json().catch(() => ({}))) as { id?: string; link?: string; expira_em?: string } & ApiError;
+  if (!res.ok || !json.link || !json.id) throw new Error(json.message || `Erro ${res.status}`);
+  return { id: json.id, link: json.link, expira_em: json.expira_em ?? '' };
+}
+
+/** O vendedor abre o PDF (assinado, se já foi) de um pedido: link temporário. */
+export const fetchAssinaturaPdfUrl = (id: string) =>
+  post<{ ok: true; assinado: boolean; pdf_url: string }>('/api/whatsapp/assign?op=assinatura-pdf', { id });
+
+export interface AssinaturaResumo {
+  cliente: string;
+  tipo: string;
+  origem: string;
+  destino: string;
+  dataMudanca: string;
+  prazoExecucao: string;
+  volumeEstimado: string;
+  valorMudanca: number;
+  valorSeguro: string;
+  total: string;
+  vendedor: string;
+}
+
+export interface AssinaturaVista {
+  ok: true;
+  status: 'visualizada' | 'assinada';
+  resumo: AssinaturaResumo;
+  pdf_url: string;
+  expira_em: string;
+  assinada_em: string | null;
+  aceite_texto: string;
+}
+
+/** Páginas públicas (o cliente não tem login): o link único é o segredo. */
+async function publicPost<T extends object>(body: object): Promise<T> {
+  const res = await fetch('/api/whatsapp/assign?op=assinar', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const json = (await res.json().catch(() => ({}))) as T & ApiError;
+  if (!res.ok) throw new Error(json.message || `Erro ${res.status}`);
+  return json;
+}
+
+export const verAssinatura = (token: string) => publicPost<AssinaturaVista>({ action: 'ver', token });
+
+export const assinarProposta = (input: { token: string; nome: string; cpf: string; assinatura: string }) =>
+  publicPost<{ ok: true; status: 'assinada'; protocolo: string; assinada_em: string; pdf_url: string }>({ action: 'assinar', aceite: true, ...input });

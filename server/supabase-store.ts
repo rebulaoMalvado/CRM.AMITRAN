@@ -8,6 +8,7 @@ import type { PropostaStore } from "./proposta-handler.js";
 import type { SdrStore } from "./sdr/engine.js";
 import type { SdrConfigStore, SdrConversationStore } from "./sdr/admin-handlers.js";
 import type { MapStore } from "./map-handler.js";
+import type { AssinaturaFiles, AssinaturaRow, AssinaturaStore } from "./assinatura-handler.js";
 import { grupoDaFuncao, nomeCurto, type ProgramacaoStore, type ProgEventoRow } from "./programacao-handler.js";
 import type { AuthUser, SendStore } from "./send-handler.js";
 
@@ -743,6 +744,86 @@ export function createProgramacaoStore(db: SupabaseClient, now: () => Date = () 
           terceiro: ((row.parceiro as string | null) ?? "").trim() !== "",
         }));
       return { eventos, caminhoes, pessoas, fechadas };
+    },
+  };
+}
+
+const ASSINATURA_COLS = "id, deal_id, tipo, status, expira_em, snapshot, pdf_path, pdf_sha256, assinada_em, assinado_pdf_path";
+
+/** Pedidos de assinatura (tabela `assinaturas`). Só o servidor escreve; o link nunca é guardado, só o hash dele. */
+export function createAssinaturaStore(db: SupabaseClient): AssinaturaStore {
+  return {
+    async cancelOpen(dealId, tipo, at) {
+      const { error } = await db
+        .from("assinaturas")
+        .update({ status: "cancelada", cancelada_em: at })
+        .eq("deal_id", dealId)
+        .eq("tipo", tipo)
+        .in("status", ["pendente", "visualizada"]);
+      if (error) throw new Error(`cancelar pedidos abertos: ${error.message}`);
+    },
+
+    async insert(row) {
+      const { error } = await db.from("assinaturas").insert(row);
+      if (error) throw new Error(`criar pedido de assinatura: ${error.message}`);
+    },
+
+    async findByTokenHash(tokenHash) {
+      const { data, error } = await db.from("assinaturas").select(ASSINATURA_COLS).eq("token_hash", tokenHash).maybeSingle();
+      if (error) throw new Error(`buscar assinatura: ${error.message}`);
+      return (data as AssinaturaRow | null) ?? null;
+    },
+
+    async findById(id) {
+      const { data, error } = await db.from("assinaturas").select(ASSINATURA_COLS).eq("id", id).maybeSingle();
+      if (error) throw new Error(`buscar assinatura: ${error.message}`);
+      return (data as AssinaturaRow | null) ?? null;
+    },
+
+    async markViewed(id, at) {
+      const { error } = await db.from("assinaturas").update({ status: "visualizada", visualizada_em: at }).eq("id", id).eq("status", "pendente");
+      if (error) throw new Error(`marcar visualização: ${error.message}`);
+    },
+
+    async sign(id, data) {
+      const { data: updated, error } = await db
+        .from("assinaturas")
+        .update({
+          status: "assinada",
+          assinada_em: data.at,
+          assinante_nome: data.nome,
+          assinante_cpf: data.cpf,
+          assinatura_path: data.assinatura_path,
+          assinado_pdf_path: data.assinado_pdf_path,
+          assinado_pdf_sha256: data.assinado_pdf_sha256,
+          evidencia: data.evidencia,
+        })
+        .eq("id", id)
+        .in("status", ["pendente", "visualizada"])
+        .select("id");
+      if (error) throw new Error(`assinar: ${error.message}`);
+      return (updated ?? []).length === 1;
+    },
+  };
+}
+
+/** Arquivos das assinaturas no bucket privado "assinaturas" (PDF original, assinatura desenhada, PDF assinado). */
+export function createAssinaturaFiles(db: SupabaseClient): AssinaturaFiles {
+  const bucket = () => db.storage.from("assinaturas");
+  return {
+    async put(path, bytes, contentType) {
+      const { error } = await bucket().upload(path, bytes, { contentType, upsert: true });
+      if (error) throw new Error(`guardar arquivo: ${error.message}`);
+    },
+    async get(path) {
+      const { data, error } = await bucket().download(path);
+      if (error || !data) throw new Error(`ler arquivo: ${error?.message ?? "vazio"}`);
+      return new Uint8Array(await data.arrayBuffer());
+    },
+    async signedUrl(path, seconds) {
+      const { data, error } = await bucket().createSignedUrl(path, seconds);
+      if (error || !data) throw new Error(`gerar link do arquivo: ${error?.message ?? "vazio"}`);
+      return data.signedUrl;
     },
   };
 }

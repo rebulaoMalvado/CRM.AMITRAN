@@ -1,14 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/lib/supabase';
-import { downloadPropostaPdf, sendPropostaWhatsapp } from '@/lib/whatsapp-api';
+import { createAssinatura, downloadPropostaPdf, fetchAssinaturaPdfUrl, sendPropostaWhatsapp, sendWhatsappMessage } from '@/lib/whatsapp-api';
 import { isWindowOpen } from '@/lib/whatsapp-utils';
 import { Deal, Profile } from '@/types/crm';
 import { useCRM } from '@/contexts/CRMContext';
 import { buildPropostaHtml, defaultTotal, formatDateBR, imprimirProposta, type PropostaForm } from '@/lib/proposta';
 import { formatCurrency } from '@/lib/crm-utils';
 import { toast } from 'sonner';
-import { X, Printer, Loader2, Download, MessageCircle } from 'lucide-react';
+import { X, Printer, Loader2, Download, MessageCircle, PenLine, Copy } from 'lucide-react';
 
 interface PropostaModalProps {
   deal: Deal;
@@ -43,6 +43,22 @@ const buildInitialForm = (deal: Deal, vendedor?: Profile): PropostaForm => {
 
 const sanitizeFileName = (s: string): string =>
   s.replace(/[^\p{L}\p{N}_\- ]+/gu, '').trim().replace(/\s+/g, '_') || 'cliente';
+
+interface AssinaturaLinha {
+  id: string;
+  status: 'pendente' | 'visualizada' | 'assinada' | 'cancelada';
+  created_at: string;
+  expira_em: string;
+  assinada_em: string | null;
+  assinante_nome: string | null;
+}
+
+const STATUS_ASSINATURA: Record<AssinaturaLinha['status'], { texto: string; classe: string }> = {
+  pendente: { texto: 'Aguardando o cliente', classe: 'bg-muted text-muted-foreground' },
+  visualizada: { texto: 'Cliente abriu', classe: 'bg-amber-100 text-amber-800' },
+  assinada: { texto: 'Assinada', classe: 'bg-green-100 text-green-800' },
+  cancelada: { texto: 'Substituída', classe: 'bg-muted text-muted-foreground line-through' },
+};
 
 const PropostaModal = ({ deal, isOpen, onClose }: PropostaModalProps) => {
   const { profiles, updateDeal, refresh } = useCRM();
@@ -149,11 +165,31 @@ const PropostaModal = ({ deal, isOpen, onClose }: PropostaModalProps) => {
     },
   });
 
+  // Pedidos de assinatura deste negócio (o banco só mostra ao dono do negócio e ao Head).
+  const assinaturasQ = useQuery({
+    queryKey: ['deal-assinaturas', deal.id],
+    enabled: isOpen,
+    refetchInterval: 20_000,
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from('assinaturas')
+        .select('id, status, created_at, expira_em, assinada_em, assinante_nome')
+        .eq('deal_id', deal.id)
+        .order('created_at', { ascending: false })
+        .limit(5);
+      if (error) throw error;
+      return (data ?? []) as AssinaturaLinha[];
+    },
+  });
+  const [linkGerado, setLinkGerado] = useState<string | null>(null);
+  const [gerandoLink, setGerandoLink] = useState(false);
+  const [enviandoLink, setEnviandoLink] = useState(false);
+
   if (!isOpen) return null;
 
   const hasConversation = !!conversationQ.data;
   const windowOpen = hasConversation && isWindowOpen(conversationQ.data?.last_inbound_at ?? null);
-  const busy = generating || downloading || sending;
+  const busy = generating || downloading || sending || gerandoLink || enviandoLink;
 
   const updateDealFromForm = async () => {
     await updateDeal(deal.id, {
@@ -206,6 +242,66 @@ const PropostaModal = ({ deal, isOpen, onClose }: PropostaModalProps) => {
       toast.error((err as Error).message);
     } finally {
       setSending(false);
+    }
+  };
+
+  // Gera o link de assinatura: o servidor congela a proposta como está agora. Quem envia é o vendedor (copiar ou WhatsApp).
+  const handlePedirAssinatura = async () => {
+    if (!window.confirm(`Gerar o link de assinatura da proposta de ${form.nomeCliente || 'o cliente'}?\n\nO cliente verá a proposta exatamente como está agora. Se você alterar algo depois, gere um novo link (o antigo deixa de valer).`)) return;
+    setGerandoLink(true);
+    try {
+      if (changedFields.length > 0 && window.confirm('Você alterou dados da proposta. Atualizar também o negócio com esses dados?')) {
+        await updateDealFromForm();
+      }
+      const r = await createAssinatura(deal.id, form);
+      setLinkGerado(r.link);
+      toast.success('Link de assinatura gerado');
+      await refresh(); // a etapa pode ter mudado para "Orçamento enviado"
+      queryClient.invalidateQueries({ queryKey: ['deal-assinaturas', deal.id] });
+    } catch (err) {
+      toast.error((err as Error).message);
+    } finally {
+      setGerandoLink(false);
+    }
+  };
+
+  const handleCopiarLink = async () => {
+    if (!linkGerado) return;
+    try {
+      await navigator.clipboard.writeText(linkGerado);
+      toast.success('Link copiado');
+    } catch {
+      toast.error('Não consegui copiar. Selecione o link e copie manualmente.');
+    }
+  };
+
+  const handleEnviarLink = async () => {
+    const conversationId = conversationQ.data?.id;
+    if (!linkGerado || !conversationId) return;
+    if (!window.confirm(`Enviar o link de assinatura para ${form.nomeCliente || 'o cliente'} pelo WhatsApp agora?`)) return;
+    setEnviandoLink(true);
+    try {
+      const primeiro = (form.nomeCliente || '').trim().split(/\s+/)[0];
+      await sendWhatsappMessage(
+        conversationId,
+        `Olá${primeiro ? `, ${primeiro}` : ''}! Segue o link para você conferir e assinar a proposta da Amitran: ${linkGerado}\n\nÉ rápido: você abre, confere e assina na tela do celular. O link vale por 15 dias.`,
+      );
+      toast.success('Link enviado pelo WhatsApp');
+      queryClient.invalidateQueries({ queryKey: ['wa-messages'] });
+      queryClient.invalidateQueries({ queryKey: ['wa-conversations'] });
+    } catch (err) {
+      toast.error((err as Error).message);
+    } finally {
+      setEnviandoLink(false);
+    }
+  };
+
+  const handleAbrirAssinado = async (id: string) => {
+    try {
+      const r = await fetchAssinaturaPdfUrl(id);
+      window.open(r.pdf_url, '_blank', 'noopener');
+    } catch (err) {
+      toast.error((err as Error).message);
     }
   };
 
@@ -396,6 +492,48 @@ const PropostaModal = ({ deal, isOpen, onClose }: PropostaModalProps) => {
           </div>
         </div>
 
+        {(linkGerado || (assinaturasQ.data?.length ?? 0) > 0) && (
+          <div className="px-4 py-3 border-t border-border bg-muted/30 shrink-0 space-y-2 text-sm" data-testid="painel-assinatura">
+            {linkGerado && (
+              <div className="space-y-1.5">
+                <p className="text-xs text-muted-foreground">Link de assinatura (vale 15 dias; envie ao cliente):</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input readOnly value={linkGerado} onFocus={e => e.currentTarget.select()} className="min-w-0 flex-1 rounded-md border border-border bg-background px-2 py-1.5 text-xs" />
+                  <button onClick={handleCopiarLink} className="flex items-center gap-1.5 rounded-md bg-muted px-3 py-1.5 text-xs text-card-foreground hover:bg-accent">
+                    <Copy className="w-3.5 h-3.5" /> Copiar
+                  </button>
+                  {hasConversation && (
+                    <button
+                      onClick={handleEnviarLink}
+                      disabled={busy || !windowOpen}
+                      title={windowOpen ? 'Envia o link ao cliente pela conversa de WhatsApp' : 'Janela de 24h fechada: copie o link e envie por outro canal'}
+                      className="flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs text-primary-foreground hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      {enviandoLink ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <MessageCircle className="w-3.5 h-3.5" />}
+                      Enviar link pelo WhatsApp
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+            {(assinaturasQ.data ?? []).map(a => (
+              <div key={a.id} className="flex flex-wrap items-center gap-2 text-xs">
+                <span className={'rounded-full px-2 py-0.5 font-medium ' + STATUS_ASSINATURA[a.status].classe}>{STATUS_ASSINATURA[a.status].texto}</span>
+                <span className="text-muted-foreground">
+                  {a.status === 'assinada' && a.assinada_em
+                    ? `${new Date(a.assinada_em).toLocaleString('pt-BR')} · ${a.assinante_nome ?? ''}`
+                    : `gerado em ${new Date(a.created_at).toLocaleString('pt-BR')}`}
+                </span>
+                {a.status !== 'cancelada' && (
+                  <button onClick={() => handleAbrirAssinado(a.id)} className="text-primary underline">
+                    {a.status === 'assinada' ? 'Abrir PDF assinado' : 'Abrir PDF enviado'}
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+
         <div className="flex items-center justify-end gap-3 p-4 border-t border-border shrink-0">
           <button
             onClick={onClose}
@@ -421,6 +559,15 @@ const PropostaModal = ({ deal, isOpen, onClose }: PropostaModalProps) => {
           >
             {downloading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
             {downloading ? 'Gerando PDF...' : 'Baixar PDF'}
+          </button>
+          <button
+            onClick={handlePedirAssinatura}
+            disabled={busy || loadingTemplate}
+            title="Gera um link para o cliente assinar a proposta (o aceite vira o contrato)"
+            className="flex items-center gap-1.5 px-4 py-2 text-sm bg-muted text-card-foreground rounded-lg hover:bg-accent transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            {gerandoLink ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <PenLine className="w-3.5 h-3.5" />}
+            {gerandoLink ? 'Gerando link...' : 'Pedir assinatura'}
           </button>
           {hasConversation && (
             <button
