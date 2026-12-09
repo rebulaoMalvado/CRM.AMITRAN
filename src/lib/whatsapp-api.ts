@@ -219,8 +219,6 @@ export interface AssinaturaVista {
   assinada_em: string | null;
   /** Proposta: o termo de aceite. Ordem de serviço: "recebi em perfeita ordem". */
   aceite_texto: string;
-  /** Só na ordem de serviço: a declaração "com ressalvas". */
-  declaracao_ressalvas: string | null;
 }
 
 /** Páginas públicas (o cliente não tem login): o link único é o segredo. */
@@ -237,13 +235,18 @@ async function publicPost<T extends object>(body: object): Promise<T> {
 
 export const verAssinatura = (token: string) => publicPost<AssinaturaVista>({ action: 'ver', token });
 
+export interface Avaliacao {
+  comercial: number;
+  operacao: number;
+  voltaria: number;
+}
+
 export const assinarDocumento = (input: {
   token: string;
   nome: string;
   cpf: string;
   assinatura: string;
-  /** Só na ordem de serviço. */
-  resultado?: 'ok' | 'ressalvas';
-  ressalvas?: string;
-  fotos?: string[];
+  /** Só na ordem de serviço: nota das estrelas (1 a 5) e de 1 a 10. */
+  avaliacao?: Avaliacao;
+  sugestoes?: string;
 }) => publicPost<{ ok: true; status: 'assinada'; protocolo: string; assinada_em: string; pdf_url: string }>({ action: 'assinar', aceite: true, ...input });

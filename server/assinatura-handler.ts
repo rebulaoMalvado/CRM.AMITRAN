@@ -4,8 +4,8 @@ import { COMPANY } from "./company.js";
 import type { PropostaForm } from "../src/lib/proposta.js";
 import { formSchema, type PropostaStore } from "./proposta-handler.js";
 import type { AuthUser } from "./send-handler.js";
-import { appendComprovante, type Foto } from "./assinatura-pdf.js";
-import { DECLARACAO_OK, DECLARACAO_RESSALVAS, type OsForm } from "../src/lib/os.js";
+import { appendComprovante } from "./assinatura-pdf.js";
+import { DECLARACAO_OK, type OsForm } from "../src/lib/os.js";
 
 /**
  * Assinatura digital da proposta: o aceite do cliente vira o contrato.
@@ -26,9 +26,6 @@ export const ACEITE_TEXTO =
 const VALIDADE_DIAS = 15;
 const MAX_ASSINATURA_BYTES = 400 * 1024;
 const MIN_ASSINATURA_BYTES = 300;
-const MAX_FOTOS = 5;
-const MAX_FOTO_BYTES = 700 * 1024;
-const MIN_RESSALVAS = 10;
 
 export type AssinaturaTipo = "proposta" | "os";
 export type AssinaturaStatus = "pendente" | "visualizada" | "assinada" | "cancelada";
@@ -162,7 +159,7 @@ const osSchema = z.object({
   equipe: str(300),
   tipoMudanca: str(120),
   servico: str(1000),
-  valorFrete: z.number().finite().min(0).max(1_000_000_000),
+  valorMudanca: z.number().finite().min(0).max(1_000_000_000),
   parcelas: z.array(str(200)).max(12),
   observacoes: str(2000),
   responsavelVenda: str(120),
@@ -252,10 +249,16 @@ const publicSchema = z.discriminatedUnion("action", [
     cpf: z.string().max(20),
     aceite: z.literal(true),
     assinatura: z.string().max(MAX_ASSINATURA_BYTES * 2),
-    /** Só na ordem de serviço. */
-    resultado: z.enum(["ok", "ressalvas"]).optional(),
-    ressalvas: z.string().max(2000).optional(),
-    fotos: z.array(z.string().max(MAX_FOTO_BYTES * 2)).max(MAX_FOTOS).optional(),
+    /** Só na ordem de serviço: estrelas do comercial e da operação (1 a 5) e se voltaria a fazer (1 a 10). */
+    avaliacao: z
+      .object({
+        comercial: z.number().int().min(1).max(5),
+        operacao: z.number().int().min(1).max(5),
+        voltaria: z.number().int().min(1).max(10),
+      })
+      .optional(),
+    /** Só na ordem de serviço: caixa livre de sugestões (opcional). */
+    sugestoes: z.string().max(1000).optional(),
   }),
 ]);
 
@@ -301,19 +304,6 @@ function resumo(row: Pick<AssinaturaRow, "tipo" | "snapshot">): Resumo {
   };
 }
 
-/** Fotos das ressalvas: só JPEG ou PNG de verdade (confere os primeiros bytes) e de tamanho razoável. */
-export function parseFotoDataUrl(value: string): Foto | null {
-  const m = /^data:(image\/jpeg|image\/png);base64,([A-Za-z0-9+/=]+)$/.exec(value);
-  if (!m) return null;
-  const bytes = new Uint8Array(Buffer.from(m[2], "base64"));
-  if (bytes.length < 100 || bytes.length > MAX_FOTO_BYTES) return null;
-  const jpeg = bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
-  const png = [0x89, 0x50, 0x4e, 0x47].every((b, i) => bytes[i] === b);
-  if (m[1] === "image/jpeg" && jpeg) return { bytes, mime: "image/jpeg" };
-  if (m[1] === "image/png" && png) return { bytes, mime: "image/png" };
-  return null;
-}
-
 /** POST /api/whatsapp/assign?op=assinar — { action: "ver" | "assinar", token, ... } */
 export async function handleAssinaturaPublic(request: Request, deps: PublicDeps): Promise<Response> {
   let parsed;
@@ -350,7 +340,6 @@ export async function handleAssinaturaPublic(request: Request, deps: PublicDeps)
         expira_em: row.expira_em,
         assinada_em: row.assinada_em,
         aceite_texto: isOs ? DECLARACAO_OK : ACEITE_TEXTO,
-        declaracao_ressalvas: isOs ? DECLARACAO_RESSALVAS : null,
       },
       200,
     );
@@ -366,25 +355,10 @@ export async function handleAssinaturaPublic(request: Request, deps: PublicDeps)
   const nome = body.nome.trim().replace(/\s+/g, " ");
   if (nome.length < 5 || nome.split(" ").length < 2) return json({ error: "nome_invalido", message: "Digite seu nome completo." }, 400);
 
-  // Ordem de serviço: "perfeita ordem" ou "com ressalvas" (as ressalvas são obrigatórias e podem ter fotos).
-  let resultado: "ok" | "ressalvas" | null = null;
-  let ressalvas = "";
-  let fotos: Foto[] = [];
-  if (isOs) {
-    if (!body.resultado) return json({ error: "resultado_obrigatorio", message: "Escolha se recebeu em perfeita ordem ou com ressalvas." }, 400);
-    resultado = body.resultado;
-    if (resultado === "ressalvas") {
-      ressalvas = (body.ressalvas ?? "").trim();
-      if (ressalvas.length < MIN_RESSALVAS) return json({ error: "ressalvas_obrigatorias", message: "Descreva as ressalvas (o que faltou ou chegou danificado)." }, 400);
-      for (const f of body.fotos ?? []) {
-        const foto = parseFotoDataUrl(f);
-        if (!foto) return json({ error: "foto_invalida", message: "Uma das fotos não pôde ser lida. Tente tirar outra." }, 400);
-        fotos.push(foto);
-      }
-    } else {
-      fotos = [];
-    }
-  }
+  // Ordem de serviço: a avaliação do atendimento (estrelas e nota de 1 a 10) é obrigatória.
+  if (isOs && !body.avaliacao) return json({ error: "avaliacao_obrigatoria", message: "Dê as notas do atendimento antes de assinar." }, 400);
+  const avaliacao = isOs ? body.avaliacao : undefined;
+  const sugestoes = isOs ? (body.sugestoes ?? "").trim() : "";
 
   const original = await deps.files.get(row.pdf_path);
   // Confere que o arquivo guardado é o mesmo que foi congelado no envio.
@@ -397,7 +371,7 @@ export async function handleAssinaturaPublic(request: Request, deps: PublicDeps)
   const userAgent = request.headers.get("user-agent") ?? "desconhecido";
   const protocolo = row.id.slice(0, 8).toUpperCase();
   const cliente = resumo(row).cliente;
-  const declaracao = isOs ? (resultado === "ressalvas" ? DECLARACAO_RESSALVAS : DECLARACAO_OK) : ACEITE_TEXTO;
+  const declaracao = isOs ? DECLARACAO_OK : ACEITE_TEXTO;
   const signedPdf = await appendComprovante(original, {
     titulo: isOs ? "TERMO DE RECEBIMENTO" : "PÁGINA DE ASSINATURA",
     documento: isOs ? "Ordem de serviço" : "Proposta e contrato de transporte",
@@ -410,8 +384,8 @@ export async function handleAssinaturaPublic(request: Request, deps: PublicDeps)
     pdfSha256: row.pdf_sha256,
     declaracaoTitulo: isOs ? "Declaração de recebimento" : "Declaração de aceite",
     aceiteTexto: declaracao,
-    ressalvas: ressalvas || undefined,
-    fotos,
+    avaliacao,
+    sugestoes: sugestoes || undefined,
     protocolo,
     empresa: COMPANY.name,
     assinaturaPng: png,
@@ -420,12 +394,6 @@ export async function handleAssinaturaPublic(request: Request, deps: PublicDeps)
   const sigPath = `${row.deal_id}/${row.id}-assinatura.png`;
   const signedPath = `${row.deal_id}/${row.id}-assinado.pdf`;
   await deps.files.put(sigPath, png, "image/png");
-  const fotoPaths: string[] = [];
-  for (let i = 0; i < fotos.length; i++) {
-    const path = `${row.deal_id}/${row.id}-foto-${i + 1}.${fotos[i].mime === "image/png" ? "png" : "jpg"}`;
-    await deps.files.put(path, fotos[i].bytes, fotos[i].mime);
-    fotoPaths.push(path);
-  }
   await deps.files.put(signedPath, signedPdf, "application/pdf");
 
   const ok = await deps.store.sign(row.id, {
@@ -442,7 +410,7 @@ export async function handleAssinaturaPublic(request: Request, deps: PublicDeps)
       aceite_sha256: sha256Hex(declaracao),
       pdf_sha256: row.pdf_sha256,
       protocolo,
-      ...(isOs ? { resultado, ressalvas: ressalvas || null, fotos: fotoPaths } : {}),
+      ...(avaliacao ? { avaliacao, sugestoes: sugestoes || null } : {}),
     },
   });
   if (!ok) return json({ error: "ja_assinada", message: `Esta ${nomeDoc} não pode mais ser assinada (já assinada ou substituída).` }, 409);

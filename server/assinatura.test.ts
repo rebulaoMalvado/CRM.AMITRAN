@@ -4,7 +4,6 @@ import { describe, expect, it, vi } from "vitest";
 import {
   ACEITE_TEXTO,
   handleAssinaturaPdf,
-  parseFotoDataUrl,
   handleAssinaturaPublic,
   handleCreateAssinatura,
   hashToken,
@@ -319,7 +318,7 @@ describe("mark_sent e PDF assinado para o vendedor", () => {
 const os: OsForm = {
   cliente: "Maria Cliente", cpfCnpj: "529.982.247-25", telefone: "31999990000", origem: "Belo Horizonte - MG", destino: "Curitiba - PR",
   dataEmbalagem: "2026-12-20", dataColeta: "2026-12-21", dataEntrega: "2026-12-23", equipe: "João, Aninha", tipoMudanca: "Mudança exclusiva",
-  servico: "Transporte de bens", valorFrete: 5000, parcelas: ["1ª parcela: R$ 2.500,00 em 10/12/2026"], observacoes: "obs interna financeira",
+  servico: "Transporte de bens", valorMudanca: 5000, parcelas: ["1ª parcela: R$ 2.500,00 em 10/12/2026"], observacoes: "obs interna financeira",
   responsavelVenda: "Vendedor", cidade: "Belo Horizonte",
 };
 
@@ -360,10 +359,11 @@ describe("ordem de serviço: criar", () => {
 describe("ordem de serviço: o cliente vê e assina", () => {
   const verOs = async (m: ReturnType<typeof memory>, token: string) =>
     (await handleAssinaturaPublic(pub({ action: "ver", token }), { store: m.store, files: m.fs, now: () => NOW })).json();
+  const nota = { comercial: 5, operacao: 4, voltaria: 9 };
   const assinarOs = (m: ReturnType<typeof memory>, token: string, over: Record<string, unknown> = {}) =>
-    handleAssinaturaPublic(pub({ action: "assinar", token, nome: "Maria da Silva Cliente", cpf: CPF, aceite: true, assinatura: pngDataUrl(), ...over }), { store: m.store, files: m.fs, now: () => NOW });
+    handleAssinaturaPublic(pub({ action: "assinar", token, nome: "Maria da Silva Cliente", cpf: CPF, aceite: true, assinatura: pngDataUrl(), avaliacao: nota, ...over }), { store: m.store, files: m.fs, now: () => NOW });
 
-  it("ver: devolve resumo com datas e equipe, as duas declarações e nunca CPF, telefone nem observações", async () => {
+  it("ver: devolve resumo com datas e equipe, a declaração de recebimento e nunca CPF, telefone nem observações", async () => {
     const m = memory();
     const { token } = await criarOs(m);
     const body = await verOs(m, token);
@@ -371,62 +371,52 @@ describe("ordem de serviço: o cliente vê e assina", () => {
     expect(body.resumo.cliente).toBe("Maria Cliente");
     expect(body.resumo.linhas).toEqual(expect.arrayContaining([{ label: "Entrega", valor: "23/12/2026" }, { label: "Equipe", valor: "João, Aninha" }]));
     expect(body.aceite_texto).toContain("perfeita ordem");
-    expect(body.declaracao_ressalvas).toContain("RESSALVAS");
     const all = JSON.stringify(body);
     for (const forbidden of ["529.982", "31999990000", "obs interna"]) expect(all).not.toContain(forbidden);
   });
 
-  it("exige escolher perfeita ordem ou ressalvas; ressalvas exigem descrição", async () => {
+  it("a avaliação é obrigatória e as notas têm limite (estrelas 1 a 5, voltaria 1 a 10)", async () => {
     const m = memory();
     const { token } = await criarOs(m);
-    expect((await assinarOs(m, token)).status).toBe(400);
-    expect((await assinarOs(m, token, { resultado: "ressalvas", ressalvas: "curto" })).status).toBe(400);
+    expect((await assinarOs(m, token, { avaliacao: undefined })).status).toBe(400);
+    expect((await assinarOs(m, token, { avaliacao: { ...nota, comercial: 6 } })).status).toBe(400);
+    expect((await assinarOs(m, token, { avaliacao: { ...nota, operacao: 0 } })).status).toBe(400);
+    expect((await assinarOs(m, token, { avaliacao: { ...nota, voltaria: 11 } })).status).toBe(400);
+    expect((await assinarOs(m, token, { avaliacao: { ...nota, voltaria: 4.5 } })).status).toBe(400);
     expect(m.store.sign).not.toHaveBeenCalled();
   });
 
-  it("perfeita ordem: assina, grava o resultado na trilha e acrescenta a página de recebimento", async () => {
+  it("assina: grava a avaliação e as sugestões na trilha, acrescenta a página de recebimento com as notas", async () => {
     const m = memory();
     const { token, pdf } = await criarOs(m);
-    const res = await assinarOs(m, token, { resultado: "ok" });
+    const res = await assinarOs(m, token, { sugestoes: "  Equipe muito cuidadosa, só atrasou um pouco.  " });
     expect(res.status).toBe(200);
     const signed = [...m.files.entries()].find(([p]) => p.endsWith("-assinado.pdf"))![1];
     expect((await PDFDocument.load(signed)).getPageCount()).toBe((await PDFDocument.load(pdf)).getPageCount() + 1);
     const ev = (m.store.sign as ReturnType<typeof vi.fn>).mock.calls[0][1].evidencia;
-    expect(ev).toMatchObject({ resultado: "ok", ressalvas: null, fotos: [], aceite_versao: "os-v1" });
+    expect(ev).toMatchObject({ avaliacao: nota, sugestoes: "Equipe muito cuidadosa, só atrasou um pouco.", aceite_versao: "os-v1" });
+    // sem sugestões: nada a registrar
+    const m2 = memory();
+    const outra = await criarOs(m2);
+    expect((await assinarOs(m2, outra.token)).status).toBe(200);
+    expect((m2.store.sign as ReturnType<typeof vi.fn>).mock.calls[0][1].evidencia.sugestoes).toBeNull();
   });
 
-  it("com ressalvas e fotos: guarda as fotos, põe o texto e as fotos no PDF e registra tudo na trilha", async () => {
-    const m = memory();
-    const { token, pdf } = await criarOs(m);
-    const foto = pngDataUrl(makePng(80, 50));
-    const res = await assinarOs(m, token, { resultado: "ressalvas", ressalvas: "Um espelho chegou quebrado e uma caixa faltou.", fotos: [foto, foto, foto] });
-    expect(res.status).toBe(200);
-    // 3 fotos = 2 páginas de fotos (2 por página) + a página de recebimento
-    const signed = [...m.files.entries()].find(([p]) => p.endsWith("-assinado.pdf"))![1];
-    expect((await PDFDocument.load(signed)).getPageCount()).toBe((await PDFDocument.load(pdf)).getPageCount() + 1 + 2);
-    expect([...m.files.keys()].filter((p) => p.includes("-foto-")).length).toBe(3);
-    const ev = (m.store.sign as ReturnType<typeof vi.fn>).mock.calls[0][1].evidencia;
-    expect(ev.resultado).toBe("ressalvas");
-    expect(ev.ressalvas).toContain("espelho");
-    expect(ev.fotos).toHaveLength(3);
-  });
-
-  it("foto que não é imagem de verdade é recusada; mais de 5 fotos também", async () => {
+  it("sugestões grandes demais são recusadas", async () => {
     const m = memory();
     const { token } = await criarOs(m);
-    const base = { resultado: "ressalvas", ressalvas: "Um espelho chegou quebrado." };
-    const falsa = `data:image/jpeg;base64,${Buffer.alloc(300, 7).toString("base64")}`; // sem o começo de um JPEG
-    expect((await assinarOs(m, token, { ...base, fotos: [falsa] })).status).toBe(400);
-    const ok = pngDataUrl();
-    expect((await assinarOs(m, token, { ...base, fotos: Array(6).fill(ok) })).status).toBe(400);
-    expect(m.store.sign).not.toHaveBeenCalled();
+    expect((await assinarOs(m, token, { sugestoes: "x".repeat(1001) })).status).toBe(400);
   });
 
-  it("parseFotoDataUrl: JPEG precisa começar com FFD8FF e caber no limite", () => {
-    const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(200, 1)]).toString("base64");
-    expect(parseFotoDataUrl(`data:image/jpeg;base64,${jpeg}`)?.mime).toBe("image/jpeg");
-    expect(parseFotoDataUrl(`data:image/png;base64,${jpeg}`)).toBeNull(); // diz PNG mas é JPEG
-    expect(parseFotoDataUrl(`data:image/jpeg;base64,${Buffer.alloc(800 * 1024, 1).toString("base64")}`)).toBeNull(); // grande demais
+  it("a proposta não pede nem guarda avaliação", async () => {
+    const m = memory();
+    const { token } = await criar(m);
+    const res = await handleAssinaturaPublic(
+      pub({ action: "assinar", token, nome: "Maria da Silva Cliente", cpf: CPF, aceite: true, assinatura: pngDataUrl(), avaliacao: nota }),
+      { store: m.store, files: m.fs, now: () => NOW },
+    );
+    expect(res.status).toBe(200);
+    expect((m.store.sign as ReturnType<typeof vi.fn>).mock.calls[0][1].evidencia.avaliacao).toBeUndefined();
   });
 });
 
@@ -435,7 +425,7 @@ describe("ordem de serviço: HTML e dados", () => {
     const html = buildOsHtml({ ...os, cliente: "<script>alert(1)</script> Maria", observacoes: "linha 1\nlinha 2" });
     expect(html).not.toContain("<script>alert");
     expect(html).toContain("&lt;script&gt;");
-    for (const t of ["Ordem de Serviço", "Belo Horizonte - MG", "Curitiba - PR", "23/12/2026", "R$", "Conforme contrato:", "financeiro@maxtran.com.br", "em até 48 horas após a entrega", "apenas se responsabiliza por serviços executados pelos próprios funcionários", "conferência detalhada", "Declaro ter recebido em perfeita ordem e quantidade os volumes da mudança realizada."]) expect(html).toContain(t);
+    for (const t of ["Ordem de Serviço", "Belo Horizonte - MG", "Curitiba - PR", "23/12/2026", "Valor da mudança", "R$", "Conforme contrato:", "financeiro@maxtran.com.br", "em até 48 horas após a entrega", "apenas se responsabiliza por serviços executados pelos próprios funcionários", "conferência detalhada", "Declaro ter recebido em perfeita ordem e quantidade os volumes da mudança realizada."]) expect(html).toContain(t);
     expect(html).toContain("linha 1<br>linha 2");
   });
 

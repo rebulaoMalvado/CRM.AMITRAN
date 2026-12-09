@@ -1,12 +1,23 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
-import { Camera, CheckCircle2, FileText, Loader2, X } from 'lucide-react';
+import { CheckCircle2, FileText, Loader2, Star } from 'lucide-react';
 import SignaturePad from '@/components/crm/SignaturePad';
 import { assinarDocumento, verAssinatura, type AssinaturaVista } from '@/lib/whatsapp-api';
-import { fotoParaJpeg } from '@/lib/image';
 import { CONFORME_CONTRATO } from '@/lib/os';
 
-const MAX_FOTOS = 5;
+/** Estrelas de 1 a 5 (botões grandes, fáceis de tocar no celular). */
+const Estrelas = ({ label, valor, onChange }: { label: string; valor: number; onChange: (n: number) => void }) => (
+  <div>
+    <p className="text-sm text-card-foreground">{label}</p>
+    <div className="mt-1 flex gap-1" role="radiogroup" aria-label={label}>
+      {[1, 2, 3, 4, 5].map(n => (
+        <button key={n} type="button" role="radio" aria-checked={valor === n} aria-label={`${n} de 5 estrelas`} onClick={() => onChange(n)} className="p-1">
+          <Star className={'h-8 w-8 ' + (n <= valor ? 'fill-amber-400 text-amber-400' : 'text-muted-foreground/40')} />
+        </button>
+      ))}
+    </div>
+  </div>
+);
 
 /** Máscara de CPF enquanto digita. */
 const maskCpf = (v: string) => {
@@ -35,12 +46,11 @@ export default function Assinar() {
   const [nome, setNome] = useState('');
   const [cpf, setCpf] = useState('');
   const [aceite, setAceite] = useState(false);
-  // Só na ordem de serviço: recebeu tudo em ordem ou com ressalvas (texto e fotos).
-  const [resultado, setResultado] = useState<'ok' | 'ressalvas' | null>(null);
-  const [ressalvas, setRessalvas] = useState('');
-  const [fotos, setFotos] = useState<string[]>([]);
-  const [lendoFoto, setLendoFoto] = useState(false);
-  const fotoInput = useRef<HTMLInputElement>(null);
+  // Só na ordem de serviço: avaliação do atendimento (estrelas do comercial e da operação; voltaria de 1 a 10).
+  const [comercial, setComercial] = useState(0);
+  const [operacao, setOperacao] = useState(0);
+  const [voltaria, setVoltaria] = useState(0);
+  const [sugestoes, setSugestoes] = useState('');
   const [assinatura, setAssinatura] = useState<string | null>(null);
   const [enviando, setEnviando] = useState(false);
   const [falha, setFalha] = useState<string | null>(null);
@@ -58,24 +68,8 @@ export default function Assinar() {
   }, [token]);
 
   const isOs = vista?.tipo === 'os';
-  const osOk = !isOs || (resultado === 'ok' || (resultado === 'ressalvas' && ressalvas.trim().length >= 10));
-  const podeAssinar = nome.trim().split(/\s+/).length >= 2 && cpf.replace(/\D/g, '').length === 11 && aceite && !!assinatura && osOk && !enviando && !lendoFoto;
-
-  const adicionarFotos = async (files: FileList | null) => {
-    if (!files) return;
-    setLendoFoto(true);
-    setFalha(null);
-    try {
-      const novas: string[] = [];
-      for (const f of Array.from(files).slice(0, MAX_FOTOS - fotos.length)) novas.push(await fotoParaJpeg(f));
-      setFotos(prev => [...prev, ...novas].slice(0, MAX_FOTOS));
-    } catch (e) {
-      setFalha((e as Error).message || 'Não consegui ler a foto.');
-    } finally {
-      setLendoFoto(false);
-      if (fotoInput.current) fotoInput.current.value = '';
-    }
-  };
+  const osOk = !isOs || (comercial > 0 && operacao > 0 && voltaria > 0);
+  const podeAssinar = nome.trim().split(/\s+/).length >= 2 && cpf.replace(/\D/g, '').length === 11 && aceite && !!assinatura && osOk && !enviando;
 
   const assinar = async () => {
     if (!assinatura) return;
@@ -87,7 +81,7 @@ export default function Assinar() {
         nome: nome.trim(),
         cpf,
         assinatura,
-        ...(isOs ? { resultado: resultado ?? undefined, ressalvas: resultado === 'ressalvas' ? ressalvas.trim() : undefined, fotos: resultado === 'ressalvas' ? fotos : undefined } : {}),
+        ...(isOs ? { avaliacao: { comercial, operacao, voltaria }, sugestoes: sugestoes.trim() || undefined } : {}),
       });
       setPronto({ protocolo: r.protocolo, pdf_url: r.pdf_url });
     } catch (e) {
@@ -154,51 +148,45 @@ export default function Assinar() {
         <section className="space-y-4 rounded-xl border border-border bg-card p-4">
           <h2 className="text-base font-bold text-card-foreground">{isOs ? 'Confirmar o recebimento' : 'Assinar'}</h2>
           {isOs && (
-            <div className="space-y-2" data-testid="os-resultado">
+            <>
               <div className="rounded-lg bg-muted/50 p-3 text-xs text-muted-foreground space-y-1" data-testid="conforme-contrato">
                 <p className="font-semibold text-card-foreground">Conforme contrato:</p>
                 {CONFORME_CONTRATO.map(t => <p key={t}>{t}</p>)}
               </div>
-              <p className="text-sm text-card-foreground">Como você recebeu a mudança?</p>
-              <label className={'flex items-start gap-2 rounded-lg border p-3 text-sm ' + (resultado === 'ok' ? 'border-primary bg-accent/40' : 'border-border')}>
-                <input type="radio" name="resultado" checked={resultado === 'ok'} onChange={() => setResultado('ok')} className="mt-1" />
-                <span>Recebi tudo em perfeita ordem e quantidade.</span>
-              </label>
-              <label className={'flex items-start gap-2 rounded-lg border p-3 text-sm ' + (resultado === 'ressalvas' ? 'border-primary bg-accent/40' : 'border-border')}>
-                <input type="radio" name="resultado" checked={resultado === 'ressalvas'} onChange={() => setResultado('ressalvas')} className="mt-1" />
-                <span>Recebi com ressalvas (algo faltou ou chegou danificado).</span>
-              </label>
-              {resultado === 'ressalvas' && (
-                <div className="space-y-2">
-                  <textarea
-                    value={ressalvas}
-                    onChange={e => setRessalvas(e.target.value)}
-                    rows={4}
-                    maxLength={2000}
-                    placeholder="Descreva o que faltou ou chegou danificado (ex.: espelho da sala quebrado, 1 caixa não chegou)."
-                    className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
-                  />
-                  <div className="flex flex-wrap gap-2">
-                    {fotos.map((f, i) => (
-                      <div key={i} className="relative">
-                        <img src={f} alt={`Foto ${i + 1}`} className="h-16 w-16 rounded-md border border-border object-cover" />
-                        <button type="button" aria-label={`Remover foto ${i + 1}`} onClick={() => setFotos(prev => prev.filter((_, j) => j !== i))} className="absolute -right-1.5 -top-1.5 grid h-5 w-5 place-items-center rounded-full bg-card text-muted-foreground shadow border border-border">
-                          <X className="h-3 w-3" />
-                        </button>
-                      </div>
-                    ))}
-                    {fotos.length < MAX_FOTOS && (
-                      <button type="button" onClick={() => fotoInput.current?.click()} disabled={lendoFoto} className="flex h-16 w-16 flex-col items-center justify-center gap-1 rounded-md border-2 border-dashed border-border text-[10px] text-muted-foreground">
-                        {lendoFoto ? <Loader2 className="h-4 w-4 animate-spin" /> : <Camera className="h-4 w-4" />}
-                        Foto
+              <div className="space-y-4" data-testid="avaliacao">
+                <p className="text-sm font-semibold text-card-foreground">Como foi o nosso atendimento?</p>
+                <Estrelas label="Atendimento do comercial" valor={comercial} onChange={setComercial} />
+                <Estrelas label="Atendimento da operação (equipe da mudança)" valor={operacao} onChange={setOperacao} />
+                <div>
+                  <p className="text-sm text-card-foreground">De 1 a 10, você voltaria a fazer a mudança com a Amitran?</p>
+                  <div className="mt-2 grid grid-cols-5 gap-2" role="radiogroup" aria-label="Voltaria a fazer a mudança, de 1 a 10">
+                    {Array.from({ length: 10 }, (_, i) => i + 1).map(n => (
+                      <button
+                        key={n}
+                        type="button"
+                        role="radio"
+                        aria-checked={voltaria === n}
+                        onClick={() => setVoltaria(n)}
+                        className={'rounded-lg border py-2 text-sm font-medium ' + (voltaria === n ? 'border-primary bg-primary text-primary-foreground' : 'border-border text-card-foreground')}
+                      >
+                        {n}
                       </button>
-                    )}
+                    ))}
                   </div>
-                  <input ref={fotoInput} type="file" accept="image/*" multiple className="hidden" onChange={e => adicionarFotos(e.target.files)} />
-                  <p className="text-[11px] text-muted-foreground">Até {MAX_FOTOS} fotos. Elas vão anexadas ao documento.</p>
                 </div>
-              )}
-            </div>
+                <label className="block text-sm">
+                  <span className="text-card-foreground">Sugestões (opcional)</span>
+                  <textarea
+                    value={sugestoes}
+                    onChange={e => setSugestoes(e.target.value)}
+                    rows={3}
+                    maxLength={1000}
+                    placeholder="Conte o que podemos melhorar ou o que você mais gostou."
+                    className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
+                  />
+                </label>
+              </div>
+            </>
           )}
           <label className="block text-sm">
             <span className="text-card-foreground">Nome completo</span>
@@ -214,7 +202,7 @@ export default function Assinar() {
           </div>
           <label className="flex items-start gap-2 text-sm text-card-foreground">
             <input type="checkbox" checked={aceite} onChange={e => setAceite(e.target.checked)} className="mt-1" />
-            <span>{isOs ? (resultado === 'ressalvas' ? vista.declaracao_ressalvas : vista.aceite_texto) : vista.aceite_texto}</span>
+            <span>{vista.aceite_texto}</span>
           </label>
           {falha && <p className="text-sm text-destructive">{falha}</p>}
           <button

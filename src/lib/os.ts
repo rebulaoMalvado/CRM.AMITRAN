@@ -1,6 +1,6 @@
 /**
  * Ordem de serviço (ficha de programação da mudança): vai para o cliente assinar no fim da mudança,
- * confirmando que recebeu tudo em ordem (ou com ressalvas).
+ * confirmando o recebimento e avaliando o atendimento.
  */
 export interface OsForm {
   cliente: string;
@@ -18,7 +18,7 @@ export interface OsForm {
   /** Exclusiva, aproveitamento, retorno, local, guarda-móveis... */
   tipoMudanca: string;
   servico: string;
-  valorFrete: number;
+  valorMudanca: number;
   /** Uma linha por parcela, já em texto (ex.: "1ª parcela: R$ 1.000,00 em 10/12/2026"). */
   parcelas: string[];
   observacoes: string;
@@ -38,5 +38,3 @@ export const CONFORME_CONTRATO = [
 ];
 
 export const DECLARACAO_OK = 'Declaro ter recebido em perfeita ordem e quantidade os volumes da mudança realizada.';
-export const DECLARACAO_RESSALVAS =
-  'Declaro ter recebido os volumes da mudança realizada COM AS RESSALVAS descritas abaixo, que passam a fazer parte deste documento.';

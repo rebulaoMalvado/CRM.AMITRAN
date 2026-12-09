@@ -12,7 +12,6 @@ const vista = {
   expira_em: '2027-01-01T00:00:00Z',
   assinada_em: null,
   aceite_texto: 'Li a proposta e aceito os termos.',
-  declaracao_ressalvas: null as string | null,
 };
 const verAssinatura = vi.fn(async (_t: string): Promise<typeof vista> => vista);
 const assinarDocumento = vi.fn(async (_i: unknown) => ({ ok: true as const, status: 'assinada' as const, protocolo: 'ABC12345', assinada_em: '2026-12-09T15:00:00Z', pdf_url: 'https://files.test/assinado.pdf' }));
@@ -110,9 +109,8 @@ describe('página pública de assinatura', () => {
     const vistaOs = {
       ...vista,
       tipo: 'os' as const,
-      resumo: { cliente: 'Maria Cliente', linhas: [{ label: 'Entrega', valor: '23/12/2026' }] },
+      resumo: { cliente: 'Maria Cliente', linhas: [{ label: 'Entrega', valor: '23/12/2026' }] } as { cliente: string; linhas: { label: string; valor: string }[]; total?: string },
       aceite_texto: 'Declaro ter recebido em perfeita ordem e quantidade os volumes.',
-      declaracao_ressalvas: 'Declaro ter recebido COM AS RESSALVAS descritas.',
     };
     const preencher = async () => {
       const [nome, cpf] = [...container.querySelectorAll('input[type="text"], input:not([type])')] as HTMLInputElement[];
@@ -121,38 +119,31 @@ describe('página pública de assinatura', () => {
       await act(async () => button('desenhar').click());
       await act(async () => (container.querySelector('input[type="checkbox"]') as HTMLInputElement).click());
     };
-    const radio = (i: number) => container.querySelectorAll('input[type="radio"]')[i] as HTMLInputElement;
+    const estrela = (grupo: string, n: number) => (container.querySelector(`[aria-label="${grupo}"]`)!.querySelectorAll('button')[n - 1]) as HTMLButtonElement;
 
-    it('exige escolher como recebeu; "perfeita ordem" assina sem ressalvas', async () => {
+    it('mostra as cláusulas, só a caixinha da declaração (sem escolha de ressalvas) e exige as três notas', async () => {
       verAssinatura.mockResolvedValueOnce(vistaOs);
       await render();
-      expect(container.textContent).toContain('Como você recebeu a mudança?');
       expect(container.querySelector('[data-testid="conforme-contrato"]')?.textContent).toContain('48 horas');
+      expect(container.textContent).not.toContain('Como você recebeu a mudança?');
+      expect(container.querySelector('input[type="radio"]')).toBeNull();
+      expect(container.querySelectorAll('textarea')).toHaveLength(1); // só a caixinha de sugestões
+      expect(container.textContent).toContain('Sugestões (opcional)');
       await preencher();
-      expect(button('Confirmar e assinar').disabled).toBe(true); // falta escolher
-      await act(async () => radio(0).click());
+      expect(button('Confirmar e assinar').disabled).toBe(true); // faltam as notas
+      await act(async () => estrela('Atendimento do comercial', 5).click());
+      await act(async () => estrela('Atendimento da operação (equipe da mudança)', 4).click());
+      expect(button('Confirmar e assinar').disabled).toBe(true); // falta "voltaria"
+      await act(async () => (container.querySelector('[aria-label="Voltaria a fazer a mudança, de 1 a 10"]')!.querySelectorAll('button')[8] as HTMLButtonElement).click());
       expect(button('Confirmar e assinar').disabled).toBe(false);
       await act(async () => button('Confirmar e assinar').click());
-      expect(assinarDocumento).toHaveBeenCalledWith(expect.objectContaining({ resultado: 'ok', ressalvas: undefined, fotos: undefined }));
+      expect(assinarDocumento).toHaveBeenCalledWith(expect.objectContaining({ avaliacao: { comercial: 5, operacao: 4, voltaria: 9 }, sugestoes: undefined }));
       expect(container.textContent).toContain('Recebimento confirmado');
     });
 
-    it('com ressalvas: só libera com o texto descrito e mostra a declaração das ressalvas', async () => {
-      verAssinatura.mockResolvedValueOnce(vistaOs);
+    it('a proposta não mostra avaliação', async () => {
       await render();
-      await preencher();
-      await act(async () => radio(1).click());
-      expect(container.textContent).toContain('COM AS RESSALVAS');
-      expect(button('Confirmar e assinar').disabled).toBe(true);
-      const area = container.querySelector('textarea') as HTMLTextAreaElement;
-      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
-      await act(async () => {
-        setter.call(area, 'Espelho da sala chegou quebrado.');
-        area.dispatchEvent(new Event('input', { bubbles: true }));
-      });
-      expect(button('Confirmar e assinar').disabled).toBe(false);
-      await act(async () => button('Confirmar e assinar').click());
-      expect(assinarDocumento).toHaveBeenCalledWith(expect.objectContaining({ resultado: 'ressalvas', ressalvas: 'Espelho da sala chegou quebrado.', fotos: [] }));
+      expect(container.querySelector('[data-testid="avaliacao"]')).toBeNull();
     });
   });
 });
