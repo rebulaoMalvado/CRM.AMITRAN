@@ -1,5 +1,5 @@
 -- 008: assinatura digital de propostas (o aceite vira o contrato).
--- RASCUNHO: ainda NÃO aplicado.
+-- APLICADO em 2026-12-09 (migration "assinaturas").
 --
 -- Cada linha é um pedido de assinatura de um documento (hoje só "proposta"; depois a "os", ordem de serviço).
 -- O link que o cliente recebe NÃO fica guardado: só o hash dele (token_hash). Quem vazar o banco não vê os links.
