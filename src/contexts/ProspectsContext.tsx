@@ -86,8 +86,9 @@ export function ProspectsProvider({ children }: { children: React.ReactNode }) {
     return m;
   }, [profiles]);
 
+  const userId = session?.user.id ?? null; // só QUEM está logado importa, não o objeto da sessão
   const refresh = useCallback(async () => {
-    if (!session) {
+    if (!userId) {
       setProspects([]);
       setProfiles([]);
       setLoading(false);
@@ -114,7 +115,7 @@ export function ProspectsProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setLoading(false);
     }
-  }, [session]);
+  }, [userId]);
 
   useEffect(() => {
     refresh();

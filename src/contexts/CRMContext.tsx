@@ -108,8 +108,10 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
     return map;
   }, [profiles]);
 
+  // Depende só de QUEM está logado (não do objeto da sessão, que muda a cada renovação do token).
+  const userId = session?.user.id ?? null;
   const refresh = useCallback(async () => {
-    if (!session) {
+    if (!userId) {
       setDeals([]);
       setProfiles([]);
       setLoading(false);
@@ -136,7 +138,7 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setLoading(false);
     }
-  }, [session]);
+  }, [userId]);
 
   useEffect(() => {
     refresh();
