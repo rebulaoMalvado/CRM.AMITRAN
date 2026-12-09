@@ -10,6 +10,7 @@ import { toast } from 'sonner';
 import { X, Trash2, Save, MapPin, Phone, Calendar, User, Truck, Plus, Wallet, CheckCircle2, Undo2, FileText, MessageCircle, ClipboardCheck } from 'lucide-react';
 import PropostaModal from './PropostaModal';
 import OrdemServicoModal from './OrdemServicoModal';
+import { ultimoPedido } from '@/lib/fechamento';
 
 const PROPOSTA_STAGES: Stage[] = ['orcamento_enviado', 'negociacao', 'fechado'];
 
@@ -69,6 +70,13 @@ const DealModal = ({ deal, isOpen, onClose, onSave, onUpdate, onDelete }: DealMo
   const showInstallments = isEditing && form.stage === 'fechado';
   const canGerarProposta = isEditing && PROPOSTA_STAGES.includes(form.stage);
   // A ordem de serviço só existe para mudança fechada (o cliente assina no fim da mudança).
+  // Último pedido de fechamento sem assinatura (o vendedor vê se está aguardando o Head ou foi recusado).
+  const pedidoQ = useQuery({
+    queryKey: ['pedido-fechamento', deal?.id],
+    enabled: isOpen && isEditing && !!deal,
+    queryFn: () => ultimoPedido(deal!.id),
+  });
+  const pedido = pedidoQ.data && deal && deal.stage !== 'fechado' && pedidoQ.data.status !== 'aprovada' ? pedidoQ.data : null;
   const canOrdemServico = isEditing && form.stage === 'fechado';
 
   useEffect(() => {
@@ -277,6 +285,18 @@ const DealModal = ({ deal, isOpen, onClose, onSave, onUpdate, onDelete }: DealMo
           <button onClick={onClose} className="p-2 rounded-lg hover:bg-muted transition-colors"><X className="w-4 h-4" /></button>
         </div>
 
+        {pedido && (
+          <div className="mx-5 mt-4 rounded-lg bg-muted/60 p-3 text-sm text-card-foreground" data-testid="aviso-pedido-fechamento">
+            {pedido.status === 'pendente' ? (
+              <>Pedido para fechar sem a assinatura do cliente: <strong>aguardando o Head</strong>.</>
+            ) : (
+              <>
+                O Head <strong>recusou</strong> fechar sem a assinatura do cliente
+                {pedido.decisao_motivo ? <>: “{pedido.decisao_motivo}”</> : '.'} Envie a proposta para assinatura pelo link.
+              </>
+            )}
+          </div>
+        )}
         <form onSubmit={handleSubmit} className="p-5 space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>

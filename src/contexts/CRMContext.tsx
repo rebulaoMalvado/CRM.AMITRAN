@@ -1,6 +1,8 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
 import { Deal, Stage, Filters, SortField, SortDirection, Profile } from '@/types/crm';
 import { supabase } from '@/lib/supabase';
+import { isFechamentoBloqueado, MSG_FECHAMENTO_BLOQUEADO } from '@/lib/fechamento';
+import PedirAprovacaoModal from '@/components/crm/PedirAprovacaoModal';
 import { useAuth } from './AuthContext';
 import { toast } from 'sonner';
 
@@ -97,6 +99,8 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
   const [filters, setFilters] = useState<Filters>({});
   const [sortField, setSortField] = useState<SortField>('createdAt');
   const [sortDirection, setSortDirection] = useState<SortDirection>('desc');
+  // Negócio que o banco barrou ao tentar ir para "Fechado" sem a proposta assinada (abre o pedido ao Head).
+  const [bloqueioId, setBloqueioId] = useState<string | null>(null);
 
   const profileMap = useMemo(() => {
     const map = new Map<string, Profile>();
@@ -144,7 +148,7 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
       const row = { ...dealToRow(deal), seller_id: session.user.id };
       const { data, error } = await supabase.from('deals').insert(row).select().single();
       if (error) {
-        toast.error('Erro ao criar deal: ' + error.message);
+        toast.error(isFechamentoBloqueado(error) ? MSG_FECHAMENTO_BLOQUEADO : 'Erro ao criar deal: ' + error.message);
         return;
       }
       setDeals(prev => [rowToDeal(data as DealRow, profileMap), ...prev]);
@@ -156,7 +160,15 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
   const updateDeal = useCallback(
     async (id: string, updates: Partial<Deal>) => {
       const row = dealToRow(updates);
-      const { data, error } = await supabase.from('deals').update(row).eq('id', id).select().single();
+      let { data, error } = await supabase.from('deals').update(row).eq('id', id).select().single();
+      if (error && isFechamentoBloqueado(error)) {
+        // Sem a proposta assinada o negócio não vai para Fechado: avisa, abre o pedido ao Head e salva o resto das edições.
+        toast.error(MSG_FECHAMENTO_BLOQUEADO);
+        setBloqueioId(id);
+        const { stage: _stage, ...resto } = row;
+        if (Object.keys(resto).length === 0) return;
+        ({ data, error } = await supabase.from('deals').update(resto).eq('id', id).select().single());
+      }
       if (error) {
         toast.error('Erro ao atualizar: ' + error.message);
         return;
@@ -226,8 +238,13 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
       setDeals(prev => prev.map(d => (d.id === id ? { ...d, stage: newStage } : d)));
       const { error } = await supabase.from('deals').update({ stage: newStage }).eq('id', id);
       if (error) {
-        toast.error('Erro ao mover: ' + error.message);
-        await refresh();
+        if (isFechamentoBloqueado(error)) {
+          toast.error(MSG_FECHAMENTO_BLOQUEADO);
+          setBloqueioId(id);
+        } else {
+          toast.error('Erro ao mover: ' + error.message);
+        }
+        await refresh(); // volta o cartão para a etapa de antes
       }
     },
     [refresh]
@@ -290,6 +307,10 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
       }}
     >
       {children}
+      <PedirAprovacaoModal
+        deal={bloqueioId ? { id: bloqueioId, nome: deals.find(d => d.id === bloqueioId)?.nome ?? 'Negócio' } : null}
+        onClose={() => setBloqueioId(null)}
+      />
     </CRMContext.Provider>
   );
 }
