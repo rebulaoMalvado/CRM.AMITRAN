@@ -100,7 +100,7 @@ async function readJson<T>(request: Request, schema: z.ZodType<T>): Promise<{ da
   }
 }
 
-/** POST /api/proposta/pdf — gera o PDF no servidor e devolve para baixar. */
+/** POST /api/proposta/enviar?op=pdf — gera o PDF no servidor e devolve para baixar. */
 export async function handlePropostaPdf(request: Request, deps: PropostaDeps): Promise<Response> {
   const login = await authenticate(request, deps);
   if (login.error || !login.user) return login.error as Response;
