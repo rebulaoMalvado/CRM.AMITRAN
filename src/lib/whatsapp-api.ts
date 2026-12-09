@@ -1,5 +1,6 @@
 import { supabase } from '@/lib/supabase';
 import type { PropostaForm } from '@/lib/proposta';
+import type { ProgramacaoData } from '@/lib/programacao';
 
 interface ApiError {
   error?: string;
@@ -156,3 +157,6 @@ export interface MapDealData {
 }
 
 export const fetchMapDeals = () => post<{ ok: true; deals: MapDealData[]; lost: number }>('/api/whatsapp/assign?op=mapa', {});
+
+/** Programação (caminhões e equipe, dia a dia): só leitura. O servidor entrega a tela pronta, sem salários nem observações. */
+export const fetchProgramacao = () => post<{ ok: true } & ProgramacaoData>('/api/whatsapp/assign?op=programacao', {});

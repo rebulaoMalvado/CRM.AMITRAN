@@ -9,7 +9,7 @@ import FilterBar from '@/components/crm/FilterBar';
 import CSVActions from '@/components/crm/CSVActions';
 import { TrashButton } from '@/components/crm/TrashModal';
 import { ChangePasswordButton } from '@/components/crm/ChangePasswordModal';
-import { BarChart3, ChevronDown, ChevronUp, LogOut, Users, FileBarChart, Briefcase, Wallet, DollarSign, MessageCircle, Map as MapIcon } from 'lucide-react';
+import { BarChart3, ChevronDown, ChevronUp, LogOut, Users, FileBarChart, Briefcase, Wallet, DollarSign, MessageCircle, Map as MapIcon, CalendarDays } from 'lucide-react';
 
 const CRMDashboard = () => {
   const [showCharts, setShowCharts] = useState(false);
@@ -48,6 +48,14 @@ const CRMDashboard = () => {
             >
               <MapIcon className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Mapa</span>
+            </Link>
+            <Link
+              to="/programacao"
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-muted text-muted-foreground hover:text-card-foreground hover:bg-accent transition-colors"
+              title="Programação da logística: caminhões e equipe (só visualização)"
+            >
+              <CalendarDays className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Programação</span>
             </Link>
             <Link
               to="/carteira"

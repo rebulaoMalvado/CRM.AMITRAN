@@ -8,6 +8,7 @@ import type { PropostaStore } from "./proposta-handler.js";
 import type { SdrStore } from "./sdr/engine.js";
 import type { SdrConfigStore, SdrConversationStore } from "./sdr/admin-handlers.js";
 import type { MapStore } from "./map-handler.js";
+import { grupoDaFuncao, nomeCurto, type ProgramacaoStore, type ProgEventoRow } from "./programacao-handler.js";
 import type { AuthUser, SendStore } from "./send-handler.js";
 
 /**
@@ -663,6 +664,85 @@ export function createMapStore(db: SupabaseClient): MapStore {
         sellerName: names.get(row.seller_id as string) || null,
       }));
       return { deals, lost: lostRes.count ?? 0 };
+    },
+  };
+}
+
+const isoDay = (d: Date) => d.toISOString().slice(0, 10);
+
+/**
+ * Leitura da tela Programação (calendário de caminhões e equipe), só leitura, com a chave de serviço depois de o
+ * servidor conferir o login. As colunas são pedidas UMA A UMA de propósito: de `colaboradores` saem só id, nome,
+ * apelido e função (nunca salário, plano de saúde, admissão ou observações) e de `programacao` não sai a observação.
+ */
+export function createProgramacaoStore(db: SupabaseClient, now: () => Date = () => new Date()): ProgramacaoStore {
+  return {
+    async listForProgramacao() {
+      const today = now();
+      const from = isoDay(new Date(today.getTime() - 60 * 86_400_000));
+      const yesterday = isoDay(new Date(today.getTime() - 86_400_000));
+      const [eventosRes, caminhoesRes, pessoasRes, processosRes, dealsRes] = await Promise.all([
+        db
+          .from("programacao")
+          .select("id, data, tipo, status, deal_id, cliente, caminhao_id, terceiro, local, equipe, freelancers")
+          .gte("data", from)
+          .order("data", { ascending: true })
+          .order("created_at", { ascending: true })
+          .limit(5000),
+        db.from("caminhoes").select("id, placa, apelido, modelo, ativo"),
+        db.from("colaboradores").select("id, nome, apelido, funcao, ativo"),
+        db.from("processos").select("deal_id").eq("status", "fechadas").limit(5000),
+        db
+          .from(TABLES.deals)
+          .select("id, nome, origem, destino, data_mudanca, parceiro")
+          .eq("stage", "fechado")
+          .is("deleted_at", null)
+          .or(`data_mudanca.is.null,data_mudanca.gte.${yesterday}`)
+          .limit(2000),
+      ]);
+      if (eventosRes.error) throw new Error(`listar programação: ${eventosRes.error.message}`);
+      if (caminhoesRes.error) throw new Error(`listar caminhões: ${caminhoesRes.error.message}`);
+      if (pessoasRes.error) throw new Error(`listar equipe: ${pessoasRes.error.message}`);
+      if (processosRes.error) throw new Error(`listar processos fechados: ${processosRes.error.message}`);
+      if (dealsRes.error) throw new Error(`listar mudanças fechadas: ${dealsRes.error.message}`);
+
+      const eventos: ProgEventoRow[] = (eventosRes.data ?? []).map((row) => ({
+        id: row.id as string,
+        data: row.data as string,
+        tipo: row.tipo as ProgEventoRow["tipo"],
+        status: row.status as ProgEventoRow["status"],
+        dealId: (row.deal_id as string | null) ?? null,
+        cliente: (row.cliente as string | null) ?? null,
+        caminhaoId: (row.caminhao_id as string | null) ?? null,
+        terceiro: row.terceiro === true,
+        local: (row.local as string | null) ?? null,
+        equipe: ((row.equipe as string[] | null) ?? []).filter(Boolean),
+        freelancers: ((row.freelancers as string[] | null) ?? []).filter(Boolean),
+      }));
+      const caminhoes = (caminhoesRes.data ?? []).map((row) => ({
+        id: row.id as string,
+        nome: ((row.apelido as string | null) ?? "").trim() || ((row.placa as string | null) ?? ""),
+        modelo: (row.modelo as string | null) ?? null,
+        ativo: row.ativo !== false,
+      }));
+      const pessoas = (pessoasRes.data ?? []).map((row) => ({
+        id: row.id as string,
+        nome: nomeCurto(row.nome as string | null, row.apelido as string | null),
+        grupo: grupoDaFuncao(row.funcao as string | null),
+        ativo: row.ativo !== false,
+      }));
+      const fechadasIds = new Set((processosRes.data ?? []).map((row) => row.deal_id as string | null).filter((id): id is string => !!id));
+      const fechadas = (dealsRes.data ?? [])
+        .filter((row) => fechadasIds.has(row.id as string))
+        .map((row) => ({
+          id: row.id as string,
+          nome: (row.nome as string) || "",
+          origem: (row.origem as string) || "",
+          destino: (row.destino as string) || "",
+          dataMudanca: (row.data_mudanca as string) || "",
+          terceiro: ((row.parceiro as string | null) ?? "").trim() !== "",
+        }));
+      return { eventos, caminhoes, pessoas, fechadas };
     },
   };
 }

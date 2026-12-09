@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { createAssignStore, createPropostaStore, createSdrStore } from "./supabase-store.js";
+import { createAssignStore, createProgramacaoStore, createPropostaStore, createSdrStore } from "./supabase-store.js";
 import { crmBaseUrl, parseSellerPool } from "./company.js";
 
 /**
@@ -23,7 +23,7 @@ function fakeDb(responses: Record<string, Array<{ data: unknown; error?: { messa
         return { data: next.data, error: next.error ?? null };
       };
       const chain: Record<string, unknown> = {};
-      for (const op of ["select", "update", "insert", "eq", "neq", "in", "not", "is", "or", "order", "limit"]) {
+      for (const op of ["select", "update", "insert", "eq", "neq", "in", "not", "is", "or", "order", "limit", "gte"]) {
         chain[op] = (...args: unknown[]) => {
           call.ops.push([op, args]);
           return chain;
@@ -191,5 +191,56 @@ describe("company.ts", () => {
   it("crmBaseUrl usa CRM_PUBLIC_URL e, sem ela, o domínio da requisição", () => {
     expect(crmBaseUrl("https://crm.amitran.test/api/x", { CRM_PUBLIC_URL: "https://crm.exemplo.com/" } as NodeJS.ProcessEnv)).toBe("https://crm.exemplo.com");
     expect(crmBaseUrl("https://crm.amitran.test/api/x", {} as NodeJS.ProcessEnv)).toBe("https://crm.amitran.test");
+  });
+});
+
+describe("createProgramacaoStore (tela Programação, só leitura)", () => {
+  const NOW = () => new Date("2026-12-09T15:00:00Z");
+  const answers = () => ({
+    programacao: [{ data: [{ id: "e1", data: "2026-12-10", tipo: "coleta", status: "previsto", deal_id: "d9", cliente: "Maria", caminhao_id: "c1", terceiro: false, local: "BH", equipe: ["p1", null], freelancers: ["Zé"] }] }],
+    caminhoes: [{ data: [{ id: "c1", placa: "KAH3812", apelido: null, modelo: "VW", ativo: true }, { id: "c2", placa: "GKM0C87", apelido: "Grande", modelo: null, ativo: true }] }],
+    colaboradores: [{ data: [{ id: "p1", nome: "João da Silva Santos", apelido: null, funcao: "Motorista", ativo: true }, { id: "p2", nome: "Ana Maria", apelido: "Aninha", funcao: "Ajudante de carga", ativo: true }, { id: "p3", nome: "Carlos Souza", apelido: null, funcao: "Administrativo", ativo: true }] }],
+    processos: [{ data: [{ deal_id: "d1" }, { deal_id: null }] }],
+    deals: [{ data: [{ id: "d1", nome: "Rosa", origem: "BH", destino: "SP", data_mudanca: "2026-12-28", parceiro: "Transp. X" }, { id: "d2", nome: "Fora do processo", origem: "", destino: "", data_mudanca: null, parceiro: null }] }],
+  });
+
+  it("devolve só o que a tela mostra e nunca pede salário, plano de saúde ou observação", async () => {
+    const { db, calls } = fakeDb(answers());
+    const out = await createProgramacaoStore(db, NOW).listForProgramacao();
+
+    const selected = Object.fromEntries(calls.map((c) => [c.table, String(c.ops.find(([op]) => op === "select")?.[1][0])]));
+    expect(selected.colaboradores).toBe("id, nome, apelido, funcao, ativo");
+    for (const forbidden of ["salario", "plano_saude", "alimentacao", "vale_transporte", "admissao", "cbo", "obs"]) {
+      for (const columns of Object.values(selected)) expect(columns).not.toContain(forbidden);
+    }
+
+    expect(out.eventos).toEqual([{ id: "e1", data: "2026-12-10", tipo: "coleta", status: "previsto", dealId: "d9", cliente: "Maria", caminhaoId: "c1", terceiro: false, local: "BH", equipe: ["p1"], freelancers: ["Zé"] }]);
+    expect(out.caminhoes.map((c) => c.nome)).toEqual(["KAH3812", "Grande"]); // apelido ou placa
+    expect(out.pessoas).toEqual([
+      { id: "p1", nome: "João", grupo: "motorista", ativo: true }, // só o primeiro nome
+      { id: "p2", nome: "Aninha", grupo: "ajudante", ativo: true },
+      { id: "p3", nome: "Carlos", grupo: "outro", ativo: true },
+    ]);
+    // só entra mudança fechada que está em "Mudanças Fechadas" do Processos; o parceiro vira só "terceiro"
+    expect(out.fechadas).toEqual([{ id: "d1", nome: "Rosa", origem: "BH", destino: "SP", dataMudanca: "2026-12-28", terceiro: true }]);
+    expect(JSON.stringify(out)).not.toContain("Transp. X");
+  });
+
+  it("janela de datas: eventos desde 60 dias atrás; mudanças fechadas de ontem em diante (ou sem data)", async () => {
+    const { db, calls } = fakeDb(answers());
+    await createProgramacaoStore(db, NOW).listForProgramacao();
+    const prog = calls.find((c) => c.table === "programacao")!;
+    expect(hasOp(prog, "gte", "data", "2026-10-10")).toBe(true);
+    const deals = calls.find((c) => c.table === "deals")!;
+    expect(hasOp(deals, "eq", "stage", "fechado")).toBe(true);
+    expect(hasOp(deals, "is", "deleted_at", null)).toBe(true);
+    expect(hasOp(deals, "or", "data_mudanca.is.null,data_mudanca.gte.2026-12-08")).toBe(true);
+  });
+
+  it("erro de uma tabela vira erro claro (não devolve tela pela metade)", async () => {
+    const a = answers();
+    a.caminhoes = [{ data: null, error: { message: "boom" } } as never];
+    const { db } = fakeDb(a);
+    await expect(createProgramacaoStore(db, NOW).listForProgramacao()).rejects.toThrow("listar caminhões: boom");
   });
 });
