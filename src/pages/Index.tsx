@@ -6,6 +6,7 @@ import KPICards from '@/components/crm/KPICards';
 import Charts from '@/components/crm/Charts';
 import Pipeline from '@/components/crm/Pipeline';
 import FilterBar from '@/components/crm/FilterBar';
+import { AprovacoesButton } from '@/components/crm/AprovacoesFechamento';
 import { TrashButton } from '@/components/crm/TrashModal';
 import { ChangePasswordButton } from '@/components/crm/ChangePasswordModal';
 import { BarChart3, ChevronDown, ChevronUp, LogOut, Users, FileBarChart, Briefcase, Wallet, DollarSign, MessageCircle, Map as MapIcon, CalendarDays } from 'lucide-react';
@@ -64,6 +65,7 @@ const CRMDashboard = () => {
               <Briefcase className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Carteira</span>
             </Link>
+            {isHead && <AprovacoesButton />}
             {isHead && (
               <Link
                 to="/admin"
