@@ -1,15 +1,29 @@
 import { COMPANY } from "../../server/company.js";
+import { handleCreateAssinatura } from "../../server/assinatura-handler.js";
+import { buildOsHtml } from "../../server/os-html.js";
 import { handlePropostaSend } from "../../server/proposta-handler.js";
-import { renderProposta } from "../../server/proposta-pdf.js";
-import { createAdminClient, createAuthenticator, createPropostaStore, createSendStore } from "../../server/supabase-store.js";
+import { renderHtmlPdf, renderProposta } from "../../server/proposta-pdf.js";
+import { createAdminClient, createAssinaturaFiles, createAssinaturaStore, createAuthenticator, createPropostaStore, createSendStore } from "../../server/supabase-store.js";
 
-// POST /api/proposta/enviar — gera o PDF da proposta e envia ao cliente pelo WhatsApp do lead.
+// POST /api/proposta/enviar                 — gera o PDF da proposta e envia ao cliente pelo WhatsApp do lead.
+// POST /api/proposta/enviar?op=assinatura    — gera o PDF (proposta ou ordem de serviço), congela e devolve o link de assinatura.
 
 export async function POST(request: Request): Promise<Response> {
   try {
     const db = createAdminClient();
     const templateUrl = `${new URL(request.url).origin}${COMPANY.proposalTemplatePath}`;
     // O mesmo navegador gera o PDF e fotografa a capa: abre uma vez só e as duas partes reaproveitam o resultado.
+    if (new URL(request.url).searchParams.get("op") === "assinatura") {
+      return await handleCreateAssinatura(request, {
+        authenticate: createAuthenticator(db),
+        proposta: createPropostaStore(db),
+        store: createAssinaturaStore(db),
+        files: createAssinaturaFiles(db),
+        renderPdf: async (form) => (await renderProposta(form, templateUrl)).pdf,
+        renderOsPdf: async (os) => renderHtmlPdf(buildOsHtml(os)),
+        baseUrl: process.env.CRM_PUBLIC_URL || new URL(request.url).origin,
+      });
+    }
     let rendered: ReturnType<typeof renderProposta> | null = null;
     const render = (form: Parameters<typeof renderProposta>[0]) => (rendered ??= renderProposta(form, templateUrl, { withCover: true }));
     return await handlePropostaSend(request, {

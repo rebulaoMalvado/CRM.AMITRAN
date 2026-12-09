@@ -27,7 +27,7 @@ export interface PropostaDeps extends SendMediaDeps {
 }
 
 const str = (max: number) => z.string().max(max);
-const formSchema = z.object({
+export const formSchema = z.object({
   nomeCliente: str(200),
   telefoneCliente: str(60),
   volumeEstimado: str(40),

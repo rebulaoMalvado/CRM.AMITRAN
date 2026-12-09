@@ -19,6 +19,7 @@ import NotFound from "./pages/NotFound.tsx";
 
 // O mapa carrega só quando alguém abre a página (o desenho dos estados pesa ~120 KB).
 const Mapa = lazy(() => import("./pages/Mapa.tsx"));
+const Assinar = lazy(() => import("./pages/Assinar.tsx"));
 const Programacao = lazy(() => import("./pages/Programacao.tsx"));
 
 const queryClient = new QueryClient();
@@ -33,6 +34,15 @@ const App = () => (
           <Routes>
             <Route path="/login" element={<Login />} />
             <Route path="/redefinir-senha" element={<RedefinirSenha />} />
+            {/* Pública: o cliente assina pelo link único, sem login. */}
+            <Route
+              path="/assinar/:token"
+              element={
+                <Suspense fallback={null}>
+                  <Assinar />
+                </Suspense>
+              }
+            />
             <Route
               path="/"
               element={

@@ -1,14 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/lib/supabase';
-import { downloadPropostaPdf, sendPropostaWhatsapp } from '@/lib/whatsapp-api';
+import { createAssinatura, downloadPropostaPdf, sendPropostaWhatsapp } from '@/lib/whatsapp-api';
+import AssinaturaPainel from './AssinaturaPainel';
 import { isWindowOpen } from '@/lib/whatsapp-utils';
 import { Deal, Profile } from '@/types/crm';
 import { useCRM } from '@/contexts/CRMContext';
 import { buildPropostaHtml, defaultTotal, formatDateBR, imprimirProposta, type PropostaForm } from '@/lib/proposta';
 import { formatCurrency } from '@/lib/crm-utils';
 import { toast } from 'sonner';
-import { X, Printer, Loader2, Download, MessageCircle } from 'lucide-react';
+import { X, Printer, Loader2, Download, MessageCircle, PenLine } from 'lucide-react';
 
 interface PropostaModalProps {
   deal: Deal;
@@ -149,11 +150,14 @@ const PropostaModal = ({ deal, isOpen, onClose }: PropostaModalProps) => {
     },
   });
 
+  const [linkGerado, setLinkGerado] = useState<string | null>(null);
+  const [gerandoLink, setGerandoLink] = useState(false);
+
   if (!isOpen) return null;
 
   const hasConversation = !!conversationQ.data;
   const windowOpen = hasConversation && isWindowOpen(conversationQ.data?.last_inbound_at ?? null);
-  const busy = generating || downloading || sending;
+  const busy = generating || downloading || sending || gerandoLink;
 
   const updateDealFromForm = async () => {
     await updateDeal(deal.id, {
@@ -206,6 +210,26 @@ const PropostaModal = ({ deal, isOpen, onClose }: PropostaModalProps) => {
       toast.error((err as Error).message);
     } finally {
       setSending(false);
+    }
+  };
+
+  // Gera o link de assinatura: o servidor congela a proposta como está agora. Quem envia é o vendedor (copiar ou WhatsApp).
+  const handlePedirAssinatura = async () => {
+    if (!window.confirm(`Gerar o link de assinatura da proposta de ${form.nomeCliente || 'o cliente'}?\n\nO cliente verá a proposta exatamente como está agora. Se você alterar algo depois, gere um novo link (o antigo deixa de valer).`)) return;
+    setGerandoLink(true);
+    try {
+      if (changedFields.length > 0 && window.confirm('Você alterou dados da proposta. Atualizar também o negócio com esses dados?')) {
+        await updateDealFromForm();
+      }
+      const r = await createAssinatura(deal.id, form);
+      setLinkGerado(r.link);
+      toast.success('Link de assinatura gerado');
+      await refresh(); // a etapa pode ter mudado para "Orçamento enviado"
+      queryClient.invalidateQueries({ queryKey: ['deal-assinaturas', deal.id, 'proposta'] });
+    } catch (err) {
+      toast.error((err as Error).message);
+    } finally {
+      setGerandoLink(false);
     }
   };
 
@@ -396,6 +420,19 @@ const PropostaModal = ({ deal, isOpen, onClose }: PropostaModalProps) => {
           </div>
         </div>
 
+        <AssinaturaPainel
+          dealId={deal.id}
+          tipo="proposta"
+          link={linkGerado}
+          conversationId={conversationQ.data?.id ?? null}
+          windowOpen={windowOpen}
+          enabled={isOpen}
+          mensagem={link => {
+            const primeiro = (form.nomeCliente || '').trim().split(/\s+/)[0];
+            return `Olá${primeiro ? `, ${primeiro}` : ''}! Segue o link para você conferir e assinar a proposta da Amitran: ${link}\n\nÉ rápido: você abre, confere e assina na tela do celular. O link vale por 15 dias.`;
+          }}
+        />
+
         <div className="flex items-center justify-end gap-3 p-4 border-t border-border shrink-0">
           <button
             onClick={onClose}
@@ -421,6 +458,15 @@ const PropostaModal = ({ deal, isOpen, onClose }: PropostaModalProps) => {
           >
             {downloading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
             {downloading ? 'Gerando PDF...' : 'Baixar PDF'}
+          </button>
+          <button
+            onClick={handlePedirAssinatura}
+            disabled={busy || loadingTemplate}
+            title="Gera um link para o cliente assinar a proposta (o aceite vira o contrato)"
+            className="flex items-center gap-1.5 px-4 py-2 text-sm bg-muted text-card-foreground rounded-lg hover:bg-accent transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            {gerandoLink ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <PenLine className="w-3.5 h-3.5" />}
+            {gerandoLink ? 'Gerando link...' : 'Pedir assinatura'}
           </button>
           {hasConversation && (
             <button
