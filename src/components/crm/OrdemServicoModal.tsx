@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Loader2, PenLine, X } from 'lucide-react';
 import { toast } from 'sonner';
@@ -47,9 +47,12 @@ export default function OrdemServicoModal({ deal, isOpen, onClose }: { deal: Dea
 
   // Datas e equipe (Programação) e parcelas: o servidor lê e entrega só o que a OS usa.
   const dados = useQuery({ queryKey: ['os-dados', deal.id], enabled: isOpen, staleTime: 60_000, retry: false, queryFn: () => fetchOsDados(deal.id) });
+  const preenchido = useRef(false);
   useEffect(() => {
     const d = dados.data;
-    if (!d) return;
+    // Só uma vez: se a busca for refeita ao voltar para a aba, não pode passar por cima do que o vendedor editou.
+    if (!d || preenchido.current) return;
+    preenchido.current = true;
     setForm(prev => ({
       ...prev,
       dataEmbalagem: prev.dataEmbalagem || d.dataEmbalagem,

@@ -60,10 +60,12 @@ const PropostaModal = ({ deal, isOpen, onClose }: PropostaModalProps) => {
   const [sending, setSending] = useState(false);
   const debounceRef = useRef<number | null>(null);
 
-  // Reseta form quando o deal muda
+  // Reseta o form só quando troca o negócio (ou o vendedor dele). Comparar por id: os dados são recarregados
+  // quando se volta para a aba, criando objetos novos, e isso apagava tudo que o vendedor tinha digitado.
   useEffect(() => {
     setForm(buildInitialForm(deal, vendedor));
-  }, [deal, vendedor]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deal.id, vendedor?.id]);
 
   // Carrega template uma vez
   useEffect(() => {

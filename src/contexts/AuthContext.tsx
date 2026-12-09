@@ -32,6 +32,10 @@ async function fetchProfile(userId: string): Promise<Profile | null> {
   return data as Profile;
 }
 
+/** Mesma pessoa e mesmo token? Então nada mudou de verdade. */
+export const mesmaSessao = (a: Session | null, b: Session | null): boolean =>
+  a === b || (!!a && !!b && a.user.id === b.user.id && a.access_token === b.access_token);
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
@@ -53,7 +57,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     const { data: sub } = supabase.auth.onAuthStateChange((_event, newSession) => {
       if (cancelled) return;
-      setSession(newSession);
+      // Ao voltar para a aba o Supabase reenvia o login com a mesma sessão: mantém o objeto para não recarregar a tela toda.
+      setSession(prev => (mesmaSessao(prev, newSession) ? prev : newSession));
       if (newSession) {
         // Defer to escape Supabase's internal auth lock — calling supabase.from()
         // synchronously inside this callback can deadlock.

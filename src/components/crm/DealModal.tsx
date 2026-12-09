@@ -69,7 +69,6 @@ const DealModal = ({ deal, isOpen, onClose, onSave, onUpdate, onDelete }: DealMo
   const isEditing = !!deal;
   const showInstallments = isEditing && form.stage === 'fechado';
   const canGerarProposta = isEditing && PROPOSTA_STAGES.includes(form.stage);
-  // A ordem de serviço só existe para mudança fechada (o cliente assina no fim da mudança).
   // Último pedido de fechamento sem assinatura (o vendedor vê se está aguardando o Head ou foi recusado).
   const pedidoQ = useQuery({
     queryKey: ['pedido-fechamento', deal?.id],
@@ -77,6 +76,7 @@ const DealModal = ({ deal, isOpen, onClose, onSave, onUpdate, onDelete }: DealMo
     queryFn: () => ultimoPedido(deal!.id),
   });
   const pedido = pedidoQ.data && deal && deal.stage !== 'fechado' && pedidoQ.data.status !== 'aprovada' ? pedidoQ.data : null;
+  // A ordem de serviço só existe para mudança fechada (o cliente assina no fim da mudança).
   const canOrdemServico = isEditing && form.stage === 'fechado';
 
   useEffect(() => {
@@ -90,7 +90,9 @@ const DealModal = ({ deal, isOpen, onClose, onSave, onUpdate, onDelete }: DealMo
     setInstallmentsLoaded(false);
     setReceiptForm(null);
     setUndoIdx(null);
-  }, [deal]);
+    // Por id (não pelo objeto): ao voltar para a aba os dados são recarregados e o objeto muda, o que apagava a edição.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deal?.id, isOpen]);
 
   useEffect(() => {
     if (!isOpen || !deal) return;
