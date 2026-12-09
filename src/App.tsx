@@ -19,6 +19,7 @@ import NotFound from "./pages/NotFound.tsx";
 
 // O mapa carrega só quando alguém abre a página (o desenho dos estados pesa ~120 KB).
 const Mapa = lazy(() => import("./pages/Mapa.tsx"));
+const Programacao = lazy(() => import("./pages/Programacao.tsx"));
 
 const queryClient = new QueryClient();
 
@@ -85,6 +86,16 @@ const App = () => (
               element={
                 <ProtectedRoute>
                   <Conversas />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/programacao"
+              element={
+                <ProtectedRoute>
+                  <Suspense fallback={null}>
+                    <Programacao />
+                  </Suspense>
                 </ProtectedRoute>
               }
             />
