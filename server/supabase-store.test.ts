@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { createAssignStore, createProgramacaoStore, createPropostaStore, createSdrStore } from "./supabase-store.js";
+import { createAssignStore, createOsStore, createProgramacaoStore, createPropostaStore, createSdrStore } from "./supabase-store.js";
 import { crmBaseUrl, parseSellerPool } from "./company.js";
 
 /**
@@ -242,5 +242,30 @@ describe("createProgramacaoStore (tela Programação, só leitura)", () => {
     a.caminhoes = [{ data: null, error: { message: "boom" } } as never];
     const { db } = fakeDb(a);
     await expect(createProgramacaoStore(db, NOW).listForProgramacao()).rejects.toThrow("listar caminhões: boom");
+  });
+});
+
+describe("createOsStore (dados da ordem de serviço)", () => {
+  it("datas da programação, equipe só com nome curto e parcelas em ordem", async () => {
+    const { db, calls } = fakeDb({
+      programacao: [{ data: [
+        { data: "2026-12-20", tipo: "embalagem", equipe: ["p1"], freelancers: ["Zé"] },
+        { data: "2026-12-21", tipo: "coleta", equipe: ["p1", "p2"], freelancers: [] },
+        { data: "2026-12-22", tipo: "entrega", equipe: [], freelancers: [] },
+        { data: "2026-12-23", tipo: "entrega", equipe: [], freelancers: [] },
+      ] }],
+      deal_installments: [{ data: [{ installment_number: 1, amount: "2500", due_date: "2026-12-10" }, { installment_number: 2, amount: "2500", due_date: null }] }],
+      colaboradores: [{ data: [{ id: "p1", nome: "João da Silva", apelido: null }, { id: "p2", nome: "Ana Maria", apelido: "Aninha" }] }],
+    });
+    const out = await createOsStore(db).getOsDados("deal-1");
+    expect(out).toEqual({
+      dataEmbalagem: "2026-12-20", dataColeta: "2026-12-21", dataEntrega: "2026-12-23", equipe: "João, Aninha, Zé",
+      parcelas: [{ numero: 1, valor: 2500, vencimento: "2026-12-10" }, { numero: 2, valor: 2500, vencimento: "" }],
+    });
+    const colab = calls.find((c) => c.table === "colaboradores")!;
+    expect(String(colab.ops.find(([op]) => op === "select")?.[1][0])).toBe("id, nome, apelido");
+    const prog = calls.find((c) => c.table === "programacao")!;
+    expect(hasOp(prog, "eq", "deal_id", "deal-1")).toBe(true);
+    expect(hasOp(prog, "neq", "status", "cancelado")).toBe(true);
   });
 });

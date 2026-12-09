@@ -4,7 +4,8 @@ import { COMPANY } from "./company.js";
 import type { PropostaForm } from "../src/lib/proposta.js";
 import { formSchema, type PropostaStore } from "./proposta-handler.js";
 import type { AuthUser } from "./send-handler.js";
-import { appendComprovante } from "./assinatura-pdf.js";
+import { appendComprovante, type Foto } from "./assinatura-pdf.js";
+import { DECLARACAO_OK, DECLARACAO_RESSALVAS, type OsForm } from "../src/lib/os.js";
 
 /**
  * Assinatura digital da proposta: o aceite do cliente vira o contrato.
@@ -18,22 +19,28 @@ import { appendComprovante } from "./assinatura-pdf.js";
 
 /** Versão do texto de aceite mostrado ao cliente. Se o texto mudar, suba a versão (vai junto na trilha). */
 export const ACEITE_VERSAO = "aceite-v1";
+export const OS_VERSAO = "os-v1";
 export const ACEITE_TEXTO =
   "Li a proposta e o contrato acima e aceito os termos. Declaro que sou o contratante (ou seu representante) e que os dados informados são verdadeiros.";
 
 const VALIDADE_DIAS = 15;
 const MAX_ASSINATURA_BYTES = 400 * 1024;
 const MIN_ASSINATURA_BYTES = 300;
+const MAX_FOTOS = 5;
+const MAX_FOTO_BYTES = 700 * 1024;
+const MIN_RESSALVAS = 10;
 
+export type AssinaturaTipo = "proposta" | "os";
 export type AssinaturaStatus = "pendente" | "visualizada" | "assinada" | "cancelada";
 
 export interface AssinaturaRow {
   id: string;
   deal_id: string;
-  tipo: "proposta" | "os";
+  tipo: AssinaturaTipo;
   status: AssinaturaStatus;
   expira_em: string;
-  snapshot: PropostaForm;
+  /** O que o cliente viu, congelado (PropostaForm ou OsForm, conforme o tipo). */
+  snapshot: PropostaForm | OsForm;
   pdf_path: string;
   pdf_sha256: string;
   assinada_em: string | null;
@@ -42,14 +49,14 @@ export interface AssinaturaRow {
 
 export interface AssinaturaStore {
   /** Pedidos ainda abertos (pendente/visualizada) deste negócio viram "cancelada": o link antigo deixa de valer. */
-  cancelOpen(dealId: string, tipo: "proposta" | "os", at: string): Promise<void>;
+  cancelOpen(dealId: string, tipo: AssinaturaTipo, at: string): Promise<void>;
   insert(row: {
     id: string;
     deal_id: string;
-    tipo: "proposta" | "os";
+    tipo: AssinaturaTipo;
     token_hash: string;
     expira_em: string;
-    snapshot: PropostaForm;
+    snapshot: PropostaForm | OsForm;
     pdf_path: string;
     pdf_sha256: string;
     created_by: string;
@@ -85,6 +92,7 @@ export interface CreateDeps {
   store: AssinaturaStore;
   files: AssinaturaFiles;
   renderPdf: (form: PropostaForm) => Promise<Uint8Array>;
+  renderOsPdf: (os: OsForm) => Promise<Uint8Array>;
   /** Endereço do site (ex.: https://crm...), para montar o link. */
   baseUrl: string;
   now?: () => Date;
@@ -139,9 +147,35 @@ const clientIp = (request: Request): string => {
 };
 
 // ---------------------------------------------------------------------------------------------
-// Vendedor: cria o pedido de assinatura
+// Vendedor: cria o pedido de assinatura (proposta ou ordem de serviço)
 // ---------------------------------------------------------------------------------------------
-const createSchema = z.object({ deal_id: z.string().uuid(), form: formSchema, mark_sent: z.boolean().optional() });
+const str = (max: number) => z.string().max(max);
+const osSchema = z.object({
+  cliente: str(200),
+  cpfCnpj: str(40),
+  telefone: str(60),
+  origem: str(300),
+  destino: str(300),
+  dataEmbalagem: str(20),
+  dataColeta: str(20),
+  dataEntrega: str(20),
+  equipe: str(300),
+  tipoMudanca: str(120),
+  servico: str(1000),
+  valorFrete: z.number().finite().min(0).max(1_000_000_000),
+  parcelas: z.array(str(200)).max(12),
+  observacoes: str(2000),
+  responsavelVenda: str(120),
+  cidade: str(80),
+});
+
+const createSchema = z.object({
+  deal_id: z.string().uuid(),
+  tipo: z.enum(["proposta", "os"]).default("proposta"),
+  form: formSchema.optional(),
+  os: osSchema.optional(),
+  mark_sent: z.boolean().optional(),
+});
 
 /** POST /api/proposta/enviar?op=assinatura — gera o PDF, congela e devolve o link único. */
 export async function handleCreateAssinatura(request: Request, deps: CreateDeps): Promise<Response> {
@@ -157,9 +191,13 @@ export async function handleCreateAssinatura(request: Request, deps: CreateDeps)
   } catch {
     return json({ error: "dados_invalidos", message: "Corpo da requisição inválido." }, 400);
   }
-  if (!parsed.success) return json({ error: "dados_invalidos", message: "Dados da proposta inválidos." }, 400);
-  const { deal_id } = parsed.data;
-  const form = parsed.data.form as PropostaForm;
+  if (!parsed.success) return json({ error: "dados_invalidos", message: "Dados do documento inválidos." }, 400);
+  const { deal_id, tipo } = parsed.data;
+  const form = parsed.data.form as PropostaForm | undefined;
+  const os = parsed.data.os as OsForm | undefined;
+  if ((tipo === "proposta" && !form) || (tipo === "os" && !os)) {
+    return json({ error: "dados_invalidos", message: "Dados do documento inválidos." }, 400);
+  }
 
   const deal = await deps.proposta.getDealAccess(deal_id);
   // Sem permissão responde igual a "não existe".
@@ -169,7 +207,7 @@ export async function handleCreateAssinatura(request: Request, deps: CreateDeps)
 
   let pdf: Uint8Array;
   try {
-    pdf = await deps.renderPdf(form);
+    pdf = tipo === "os" ? await deps.renderOsPdf(os as OsForm) : await deps.renderPdf(form as PropostaForm);
   } catch (err) {
     console.error("[assinatura/criar] falha ao gerar o PDF:", err instanceof Error ? err.message : err);
     return json({ error: "pdf_falhou", message: "Não consegui gerar o PDF agora. Tente de novo em instantes." }, 502);
@@ -182,22 +220,22 @@ export async function handleCreateAssinatura(request: Request, deps: CreateDeps)
   const expiraEm = new Date(now.getTime() + VALIDADE_DIAS * 86_400_000).toISOString();
 
   await deps.files.put(pdfPath, pdf, "application/pdf");
-  // O link novo substitui o anterior (o conteúdo congelado é o que vale).
-  await deps.store.cancelOpen(deal_id, "proposta", now.toISOString());
+  // O link novo do mesmo tipo substitui o anterior (o conteúdo congelado é o que vale).
+  await deps.store.cancelOpen(deal_id, tipo, now.toISOString());
   await deps.store.insert({
     id,
     deal_id,
-    tipo: "proposta",
+    tipo,
     token_hash: hashToken(token),
     expira_em: expiraEm,
-    snapshot: form,
+    snapshot: (tipo === "os" ? os : form) as PropostaForm | OsForm,
     pdf_path: pdfPath,
     pdf_sha256: sha256Hex(pdf),
     created_by: user.id,
   });
 
-  // Gerar o link de assinatura conta como proposta enviada (igual ao envio do PDF): o funil avança sozinho.
-  if (parsed.data.mark_sent) await deps.proposta.markProposalSent(deal_id);
+  // Gerar o link da PROPOSTA conta como proposta enviada (igual ao envio do PDF): o funil avança sozinho.
+  if (tipo === "proposta" && parsed.data.mark_sent) await deps.proposta.markProposalSent(deal_id);
 
   return json({ ok: true, id, link: `${deps.baseUrl.replace(/\/+$/, "")}/assinar/${token}`, expira_em: expiraEm }, 200);
 }
@@ -214,26 +252,66 @@ const publicSchema = z.discriminatedUnion("action", [
     cpf: z.string().max(20),
     aceite: z.literal(true),
     assinatura: z.string().max(MAX_ASSINATURA_BYTES * 2),
+    /** Só na ordem de serviço. */
+    resultado: z.enum(["ok", "ressalvas"]).optional(),
+    ressalvas: z.string().max(2000).optional(),
+    fotos: z.array(z.string().max(MAX_FOTO_BYTES * 2)).max(MAX_FOTOS).optional(),
   }),
 ]);
 
 const NOT_FOUND = () => json({ error: "link_invalido", message: "Link inválido. Peça um novo ao seu consultor." }, 404);
 
-/** O que o cliente pode ver da proposta (nunca o resto do negócio). */
-function resumo(form: PropostaForm) {
+const dia = (iso: string) => (/^\d{4}-\d{2}-\d{2}/.test(iso) ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}` : iso);
+const reais = (n: number) => (Number.isFinite(n) ? n : 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+
+interface Resumo {
+  cliente: string;
+  linhas: { label: string; valor: string }[];
+  total?: string;
+}
+
+/** O que o cliente pode ver do documento (nunca o resto do negócio): rótulo e valor, já em texto. */
+function resumo(row: Pick<AssinaturaRow, "tipo" | "snapshot">): Resumo {
+  if (row.tipo === "os") {
+    const o = row.snapshot as OsForm;
+    return {
+      cliente: o.cliente,
+      linhas: [
+        { label: "Origem", valor: o.origem },
+        { label: "Destino", valor: o.destino },
+        { label: "Embalagem", valor: dia(o.dataEmbalagem) },
+        { label: "Coleta", valor: dia(o.dataColeta) },
+        { label: "Entrega", valor: dia(o.dataEntrega) },
+        { label: "Equipe", valor: o.equipe },
+      ].filter((l) => l.valor && l.valor.trim()),
+    };
+  }
+  const f = row.snapshot as PropostaForm;
   return {
-    cliente: form.nomeCliente,
-    tipo: form.tipo,
-    origem: form.origem,
-    destino: form.destino,
-    dataMudanca: form.dataMudanca,
-    prazoExecucao: form.prazoExecucao,
-    volumeEstimado: form.volumeEstimado,
-    valorMudanca: form.valorMudanca,
-    valorSeguro: form.valorSeguro,
-    total: form.total,
-    vendedor: form.nomeVendedor,
+    cliente: f.nomeCliente,
+    linhas: [
+      { label: "Origem", valor: f.origem },
+      { label: "Destino", valor: f.destino },
+      { label: "Data prevista", valor: dia(f.dataMudanca) },
+      { label: "Prazo", valor: f.prazoExecucao },
+      { label: "Valor da mudança", valor: reais(f.valorMudanca) },
+      { label: "Seguro", valor: f.valorSeguro },
+    ].filter((l) => l.valor && l.valor.trim()),
+    total: f.total,
   };
+}
+
+/** Fotos das ressalvas: só JPEG ou PNG de verdade (confere os primeiros bytes) e de tamanho razoável. */
+export function parseFotoDataUrl(value: string): Foto | null {
+  const m = /^data:(image\/jpeg|image\/png);base64,([A-Za-z0-9+/=]+)$/.exec(value);
+  if (!m) return null;
+  const bytes = new Uint8Array(Buffer.from(m[2], "base64"));
+  if (bytes.length < 100 || bytes.length > MAX_FOTO_BYTES) return null;
+  const jpeg = bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  const png = [0x89, 0x50, 0x4e, 0x47].every((b, i) => bytes[i] === b);
+  if (m[1] === "image/jpeg" && jpeg) return { bytes, mime: "image/jpeg" };
+  if (m[1] === "image/png" && png) return { bytes, mime: "image/png" };
+  return null;
 }
 
 /** POST /api/whatsapp/assign?op=assinar — { action: "ver" | "assinar", token, ... } */
@@ -256,6 +334,9 @@ export async function handleAssinaturaPublic(request: Request, deps: PublicDeps)
   const expirada = row.status !== "assinada" && new Date(row.expira_em).getTime() < now.getTime();
   if (expirada) return json({ error: "link_expirado", message: "Este link expirou. Peça um novo ao seu consultor." }, 410);
 
+  const isOs = row.tipo === "os";
+  const nomeDoc = isOs ? "ordem de serviço" : "proposta";
+
   if (body.action === "ver") {
     if (row.status === "pendente") await deps.store.markViewed(row.id, now.toISOString());
     const path = row.status === "assinada" && row.assinado_pdf_path ? row.assinado_pdf_path : row.pdf_path;
@@ -263,18 +344,20 @@ export async function handleAssinaturaPublic(request: Request, deps: PublicDeps)
       {
         ok: true,
         status: row.status === "pendente" ? "visualizada" : row.status,
-        resumo: resumo(row.snapshot),
+        tipo: row.tipo,
+        resumo: resumo(row),
         pdf_url: await deps.files.signedUrl(path, 3600),
         expira_em: row.expira_em,
         assinada_em: row.assinada_em,
-        aceite_texto: ACEITE_TEXTO,
+        aceite_texto: isOs ? DECLARACAO_OK : ACEITE_TEXTO,
+        declaracao_ressalvas: isOs ? DECLARACAO_RESSALVAS : null,
       },
       200,
     );
   }
 
   // --- assinar ---
-  if (row.status === "assinada") return json({ error: "ja_assinada", message: "Esta proposta já foi assinada." }, 409);
+  if (row.status === "assinada") return json({ error: "ja_assinada", message: `Esta ${nomeDoc} já foi assinada.` }, 409);
 
   const cpf = normalizeCpf(body.cpf);
   if (!cpf) return json({ error: "cpf_invalido", message: "CPF inválido. Confira os números." }, 400);
@@ -282,6 +365,26 @@ export async function handleAssinaturaPublic(request: Request, deps: PublicDeps)
   if (!png) return json({ error: "assinatura_invalida", message: "Desenhe sua assinatura no quadro." }, 400);
   const nome = body.nome.trim().replace(/\s+/g, " ");
   if (nome.length < 5 || nome.split(" ").length < 2) return json({ error: "nome_invalido", message: "Digite seu nome completo." }, 400);
+
+  // Ordem de serviço: "perfeita ordem" ou "com ressalvas" (as ressalvas são obrigatórias e podem ter fotos).
+  let resultado: "ok" | "ressalvas" | null = null;
+  let ressalvas = "";
+  let fotos: Foto[] = [];
+  if (isOs) {
+    if (!body.resultado) return json({ error: "resultado_obrigatorio", message: "Escolha se recebeu em perfeita ordem ou com ressalvas." }, 400);
+    resultado = body.resultado;
+    if (resultado === "ressalvas") {
+      ressalvas = (body.ressalvas ?? "").trim();
+      if (ressalvas.length < MIN_RESSALVAS) return json({ error: "ressalvas_obrigatorias", message: "Descreva as ressalvas (o que faltou ou chegou danificado)." }, 400);
+      for (const f of body.fotos ?? []) {
+        const foto = parseFotoDataUrl(f);
+        if (!foto) return json({ error: "foto_invalida", message: "Uma das fotos não pôde ser lida. Tente tirar outra." }, 400);
+        fotos.push(foto);
+      }
+    } else {
+      fotos = [];
+    }
+  }
 
   const original = await deps.files.get(row.pdf_path);
   // Confere que o arquivo guardado é o mesmo que foi congelado no envio.
@@ -293,16 +396,22 @@ export async function handleAssinaturaPublic(request: Request, deps: PublicDeps)
   const ip = clientIp(request);
   const userAgent = request.headers.get("user-agent") ?? "desconhecido";
   const protocolo = row.id.slice(0, 8).toUpperCase();
+  const cliente = resumo(row).cliente;
+  const declaracao = isOs ? (resultado === "ressalvas" ? DECLARACAO_RESSALVAS : DECLARACAO_OK) : ACEITE_TEXTO;
   const signedPdf = await appendComprovante(original, {
-    documento: "Proposta e contrato de transporte",
-    cliente: row.snapshot.nomeCliente,
+    titulo: isOs ? "TERMO DE RECEBIMENTO" : "PÁGINA DE ASSINATURA",
+    documento: isOs ? "Ordem de serviço" : "Proposta e contrato de transporte",
+    cliente,
     assinanteNome: nome,
     assinanteCpf: formatCpf(cpf),
     assinadaEm: now,
     ip,
     userAgent,
     pdfSha256: row.pdf_sha256,
-    aceiteTexto: ACEITE_TEXTO,
+    declaracaoTitulo: isOs ? "Declaração de recebimento" : "Declaração de aceite",
+    aceiteTexto: declaracao,
+    ressalvas: ressalvas || undefined,
+    fotos,
     protocolo,
     empresa: COMPANY.name,
     assinaturaPng: png,
@@ -311,6 +420,12 @@ export async function handleAssinaturaPublic(request: Request, deps: PublicDeps)
   const sigPath = `${row.deal_id}/${row.id}-assinatura.png`;
   const signedPath = `${row.deal_id}/${row.id}-assinado.pdf`;
   await deps.files.put(sigPath, png, "image/png");
+  const fotoPaths: string[] = [];
+  for (let i = 0; i < fotos.length; i++) {
+    const path = `${row.deal_id}/${row.id}-foto-${i + 1}.${fotos[i].mime === "image/png" ? "png" : "jpg"}`;
+    await deps.files.put(path, fotos[i].bytes, fotos[i].mime);
+    fotoPaths.push(path);
+  }
   await deps.files.put(signedPath, signedPdf, "application/pdf");
 
   const ok = await deps.store.sign(row.id, {
@@ -320,9 +435,17 @@ export async function handleAssinaturaPublic(request: Request, deps: PublicDeps)
     assinatura_path: sigPath,
     assinado_pdf_path: signedPath,
     assinado_pdf_sha256: sha256Hex(signedPdf),
-    evidencia: { ip, user_agent: userAgent, aceite_versao: ACEITE_VERSAO, aceite_sha256: sha256Hex(ACEITE_TEXTO), pdf_sha256: row.pdf_sha256, protocolo },
+    evidencia: {
+      ip,
+      user_agent: userAgent,
+      aceite_versao: isOs ? OS_VERSAO : ACEITE_VERSAO,
+      aceite_sha256: sha256Hex(declaracao),
+      pdf_sha256: row.pdf_sha256,
+      protocolo,
+      ...(isOs ? { resultado, ressalvas: ressalvas || null, fotos: fotoPaths } : {}),
+    },
   });
-  if (!ok) return json({ error: "ja_assinada", message: "Esta proposta não pode mais ser assinada (já assinada ou substituída)." }, 409);
+  if (!ok) return json({ error: "ja_assinada", message: `Esta ${nomeDoc} não pode mais ser assinada (já assinada ou substituída).` }, 409);
 
   return json({ ok: true, status: "assinada", protocolo, assinada_em: now.toISOString(), pdf_url: await deps.files.signedUrl(signedPath, 3600) }, 200);
 }

@@ -8,6 +8,7 @@ import type { PropostaStore } from "./proposta-handler.js";
 import type { SdrStore } from "./sdr/engine.js";
 import type { SdrConfigStore, SdrConversationStore } from "./sdr/admin-handlers.js";
 import type { MapStore } from "./map-handler.js";
+import type { OsDados, OsStore } from "./os-handler.js";
 import type { AssinaturaFiles, AssinaturaRow, AssinaturaStore } from "./assinatura-handler.js";
 import { grupoDaFuncao, nomeCurto, type ProgramacaoStore, type ProgEventoRow } from "./programacao-handler.js";
 import type { AuthUser, SendStore } from "./send-handler.js";
@@ -824,6 +825,48 @@ export function createAssinaturaFiles(db: SupabaseClient): AssinaturaFiles {
       const { data, error } = await bucket().createSignedUrl(path, seconds);
       if (error || !data) throw new Error(`gerar link do arquivo: ${error?.message ?? "vazio"}`);
       return data.signedUrl;
+    },
+  };
+}
+
+/**
+ * Dados da ordem de serviço: datas e equipe vêm da Programação (atividades ligadas ao negócio, sem as canceladas) e
+ * as parcelas do negócio. Da equipe sai só o apelido ou primeiro nome; nada de salário.
+ */
+export function createOsStore(db: SupabaseClient): OsStore {
+  return {
+    async getOsDados(dealId): Promise<OsDados> {
+      const [progRes, parcRes] = await Promise.all([
+        db.from("programacao").select("data, tipo, equipe, freelancers").eq("deal_id", dealId).neq("status", "cancelado").order("data", { ascending: true }),
+        db.from("deal_installments").select("installment_number, amount, due_date").eq("deal_id", dealId).order("installment_number", { ascending: true }),
+      ]);
+      if (progRes.error) throw new Error(`ler programação do negócio: ${progRes.error.message}`);
+      if (parcRes.error) throw new Error(`ler parcelas: ${parcRes.error.message}`);
+
+      const eventos = progRes.data ?? [];
+      const first = (tipo: string) => (eventos.find((e) => e.tipo === tipo)?.data as string | undefined) ?? "";
+      const last = (tipo: string) => ([...eventos].reverse().find((e) => e.tipo === tipo)?.data as string | undefined) ?? "";
+
+      const ids = [...new Set(eventos.flatMap((e) => (e.equipe as string[] | null) ?? []))];
+      let nomes: string[] = [];
+      if (ids.length) {
+        const pessoas = await db.from("colaboradores").select("id, nome, apelido").in("id", ids);
+        if (pessoas.error) throw new Error(`ler equipe: ${pessoas.error.message}`);
+        nomes = (pessoas.data ?? []).map((p) => nomeCurto(p.nome as string | null, p.apelido as string | null)).filter(Boolean);
+      }
+      const chapas = [...new Set(eventos.flatMap((e) => (e.freelancers as string[] | null) ?? []))];
+
+      return {
+        dataEmbalagem: first("embalagem"),
+        dataColeta: first("coleta"),
+        dataEntrega: last("entrega"),
+        equipe: [...nomes, ...chapas].join(", "),
+        parcelas: (parcRes.data ?? []).map((p) => ({
+          numero: Number(p.installment_number) || 0,
+          valor: Number(p.amount) || 0,
+          vencimento: (p.due_date as string | null) ?? "",
+        })),
+      };
     },
   };
 }

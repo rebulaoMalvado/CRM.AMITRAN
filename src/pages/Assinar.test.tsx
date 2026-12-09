@@ -6,15 +6,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const vista = {
   ok: true as const,
   status: 'visualizada' as const,
-  resumo: { cliente: 'Maria Cliente', tipo: 'Residencial', origem: 'Belo Horizonte', destino: 'Curitiba', dataMudanca: '2026-12-28', prazoExecucao: '5 dias', volumeEstimado: '20', valorMudanca: 5000, valorSeguro: 'A DECLARAR', total: 'R$ 5.000,00', vendedor: 'Vendedor' },
+  tipo: 'proposta' as 'proposta' | 'os',
+  resumo: { cliente: 'Maria Cliente', linhas: [{ label: 'Origem', valor: 'Belo Horizonte' }, { label: 'Destino', valor: 'Curitiba' }], total: 'R$ 5.000,00' } as { cliente: string; linhas: { label: string; valor: string }[]; total?: string },
   pdf_url: 'https://files.test/proposta.pdf',
   expira_em: '2027-01-01T00:00:00Z',
   assinada_em: null,
   aceite_texto: 'Li a proposta e aceito os termos.',
+  declaracao_ressalvas: null as string | null,
 };
 const verAssinatura = vi.fn(async (_t: string): Promise<typeof vista> => vista);
-const assinarProposta = vi.fn(async (_i: unknown) => ({ ok: true as const, status: 'assinada' as const, protocolo: 'ABC12345', assinada_em: '2026-12-09T15:00:00Z', pdf_url: 'https://files.test/assinado.pdf' }));
-vi.mock('@/lib/whatsapp-api', () => ({ verAssinatura: (t: string) => verAssinatura(t), assinarProposta: (i: unknown) => assinarProposta(i) }));
+const assinarDocumento = vi.fn(async (_i: unknown) => ({ ok: true as const, status: 'assinada' as const, protocolo: 'ABC12345', assinada_em: '2026-12-09T15:00:00Z', pdf_url: 'https://files.test/assinado.pdf' }));
+vi.mock('@/lib/whatsapp-api', () => ({ verAssinatura: (t: string) => verAssinatura(t), assinarDocumento: (i: unknown) => assinarDocumento(i) }));
 // O quadro de desenho usa canvas (que o jsdom não tem): aqui só importa que ele entrega a assinatura.
 vi.mock('@/components/crm/SignaturePad', () => ({
   default: ({ onChange }: { onChange: (v: string | null) => void }) => <button onClick={() => onChange('data:image/png;base64,FAKE')}>desenhar</button>,
@@ -48,7 +50,7 @@ describe('página pública de assinatura', () => {
   };
   beforeEach(() => {
     verAssinatura.mockClear();
-    assinarProposta.mockClear();
+    assinarDocumento.mockClear();
   });
   afterEach(() => {
     act(() => root.unmount());
@@ -84,7 +86,7 @@ describe('página pública de assinatura', () => {
     await act(async () => (container.querySelector('input[type="checkbox"]') as HTMLInputElement).click());
     await act(async () => button('Assinar proposta').click());
 
-    expect(assinarProposta).toHaveBeenCalledWith({ token: 'tok_abcdefghijklmnopqrstuvwxyz', nome: 'Maria da Silva', cpf: '529.982.247-25', assinatura: 'data:image/png;base64,FAKE' });
+    expect(assinarDocumento).toHaveBeenCalledWith({ token: 'tok_abcdefghijklmnopqrstuvwxyz', nome: 'Maria da Silva', cpf: '529.982.247-25', assinatura: 'data:image/png;base64,FAKE' });
     expect(container.querySelector('[data-testid="assinada"]')?.textContent).toContain('ABC12345');
     expect(container.querySelector('a[href="https://files.test/assinado.pdf"]')).toBeTruthy();
     expect(container.textContent).not.toContain('Assinar proposta');
@@ -102,5 +104,54 @@ describe('página pública de assinatura', () => {
     await render();
     expect(container.querySelector('[data-testid="assinada"]')).toBeTruthy();
     expect(container.querySelector('input')).toBeNull();
+  });
+
+  describe('ordem de serviço', () => {
+    const vistaOs = {
+      ...vista,
+      tipo: 'os' as const,
+      resumo: { cliente: 'Maria Cliente', linhas: [{ label: 'Entrega', valor: '23/12/2026' }] },
+      aceite_texto: 'Declaro ter recebido em perfeita ordem e quantidade os volumes.',
+      declaracao_ressalvas: 'Declaro ter recebido COM AS RESSALVAS descritas.',
+    };
+    const preencher = async () => {
+      const [nome, cpf] = [...container.querySelectorAll('input[type="text"], input:not([type])')] as HTMLInputElement[];
+      await act(async () => setValue(nome, 'Maria da Silva'));
+      await act(async () => setValue(cpf, '52998224725'));
+      await act(async () => button('desenhar').click());
+      await act(async () => (container.querySelector('input[type="checkbox"]') as HTMLInputElement).click());
+    };
+    const radio = (i: number) => container.querySelectorAll('input[type="radio"]')[i] as HTMLInputElement;
+
+    it('exige escolher como recebeu; "perfeita ordem" assina sem ressalvas', async () => {
+      verAssinatura.mockResolvedValueOnce(vistaOs);
+      await render();
+      expect(container.textContent).toContain('Como você recebeu a mudança?');
+      await preencher();
+      expect(button('Confirmar e assinar').disabled).toBe(true); // falta escolher
+      await act(async () => radio(0).click());
+      expect(button('Confirmar e assinar').disabled).toBe(false);
+      await act(async () => button('Confirmar e assinar').click());
+      expect(assinarDocumento).toHaveBeenCalledWith(expect.objectContaining({ resultado: 'ok', ressalvas: undefined, fotos: undefined }));
+      expect(container.textContent).toContain('Recebimento confirmado');
+    });
+
+    it('com ressalvas: só libera com o texto descrito e mostra a declaração das ressalvas', async () => {
+      verAssinatura.mockResolvedValueOnce(vistaOs);
+      await render();
+      await preencher();
+      await act(async () => radio(1).click());
+      expect(container.textContent).toContain('COM AS RESSALVAS');
+      expect(button('Confirmar e assinar').disabled).toBe(true);
+      const area = container.querySelector('textarea') as HTMLTextAreaElement;
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+      await act(async () => {
+        setter.call(area, 'Espelho da sala chegou quebrado.');
+        area.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      expect(button('Confirmar e assinar').disabled).toBe(false);
+      await act(async () => button('Confirmar e assinar').click());
+      expect(assinarDocumento).toHaveBeenCalledWith(expect.objectContaining({ resultado: 'ressalvas', ressalvas: 'Espelho da sala chegou quebrado.', fotos: [] }));
+    });
   });
 });

@@ -15,6 +15,32 @@ export interface RenderOptions {
   launchOptions?: LaunchOptions;
 }
 
+
+async function launchBrowser(options: RenderOptions) {
+  if (options.launchOptions) {
+    return puppeteer.launch({ defaultViewport: { width: 1240, height: 1754, deviceScaleFactor: 1 }, ...options.launchOptions });
+  }
+  (chromium as unknown as { setGraphicsMode: boolean }).setGraphicsMode = false;
+  return puppeteer.launch({
+    args: await puppeteer.defaultArgs({ args: chromium.args, headless: "shell" }),
+    defaultViewport: { width: 1240, height: 1754, deviceScaleFactor: 1 },
+    executablePath: await chromium.executablePath(),
+    headless: "shell",
+  });
+}
+
+/** PDF de qualquer HTML pronto (usado pela ordem de serviço). Mesmo navegador da proposta. */
+export async function renderHtmlPdf(html: string, options: RenderOptions = {}): Promise<Uint8Array> {
+  const browser = await launchBrowser(options);
+  try {
+    const page = await browser.newPage();
+    await page.setContent(html, { waitUntil: "load", timeout: 45_000 });
+    return await page.pdf({ printBackground: true, preferCSSPageSize: true, margin: { top: 0, right: 0, bottom: 0, left: 0 } });
+  } finally {
+    await browser.close();
+  }
+}
+
 /**
  * Gera o PDF da proposta no servidor, com um navegador Chromium "invisível": é o MESMO motor
  * que o Chrome usa em "Salvar como PDF", então o resultado é igual ao que sai da impressão.
@@ -24,18 +50,7 @@ export interface RenderOptions {
 export async function renderProposta(form: PropostaForm, templateUrl: string, options: RenderOptions = {}): Promise<PropostaRender> {
   const html = await buildPrintableHtml(form, templateUrl);
 
-  let browser;
-  if (options.launchOptions) {
-    browser = await puppeteer.launch({ defaultViewport: { width: 1240, height: 1754, deviceScaleFactor: 1 }, ...options.launchOptions });
-  } else {
-    (chromium as unknown as { setGraphicsMode: boolean }).setGraphicsMode = false;
-    browser = await puppeteer.launch({
-      args: await puppeteer.defaultArgs({ args: chromium.args, headless: "shell" }),
-      defaultViewport: { width: 1240, height: 1754, deviceScaleFactor: 1 },
-      executablePath: await chromium.executablePath(),
-      headless: "shell",
-    });
-  }
+  const browser = await launchBrowser(options);
 
   try {
     const page = await browser.newPage();

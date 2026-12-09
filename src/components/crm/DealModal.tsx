@@ -7,8 +7,9 @@ import { getStageConfig, formatCurrency } from '@/lib/crm-utils';
 import { fetchInstallmentsByDeal, saveInstallments, markInstallmentReceived, unmarkInstallmentReceived } from '@/lib/installments';
 import { useAuth } from '@/contexts/AuthContext';
 import { toast } from 'sonner';
-import { X, Trash2, Save, MapPin, Phone, Calendar, User, Truck, Plus, Wallet, CheckCircle2, Undo2, FileText, MessageCircle } from 'lucide-react';
+import { X, Trash2, Save, MapPin, Phone, Calendar, User, Truck, Plus, Wallet, CheckCircle2, Undo2, FileText, MessageCircle, ClipboardCheck } from 'lucide-react';
 import PropostaModal from './PropostaModal';
+import OrdemServicoModal from './OrdemServicoModal';
 
 const PROPOSTA_STAGES: Stage[] = ['orcamento_enviado', 'negociacao', 'fechado'];
 
@@ -50,6 +51,7 @@ const DealModal = ({ deal, isOpen, onClose, onSave, onUpdate, onDelete }: DealMo
   const [receiptForm, setReceiptForm] = useState<ReceiptForm | null>(null);
   const [undoIdx, setUndoIdx] = useState<number | null>(null);
   const [showProposta, setShowProposta] = useState(false);
+  const [showOs, setShowOs] = useState(false);
   // Conversa de WhatsApp ligada a este negócio (quando o lead veio pela assistente de IA).
   // O banco só devolve se o usuário puder ver a conversa (vendedor: só as dele; Head: todas).
   const navigate = useNavigate();
@@ -66,6 +68,8 @@ const DealModal = ({ deal, isOpen, onClose, onSave, onUpdate, onDelete }: DealMo
   const isEditing = !!deal;
   const showInstallments = isEditing && form.stage === 'fechado';
   const canGerarProposta = isEditing && PROPOSTA_STAGES.includes(form.stage);
+  // A ordem de serviço só existe para mudança fechada (o cliente assina no fim da mudança).
+  const canOrdemServico = isEditing && form.stage === 'fechado';
 
   useEffect(() => {
     if (deal) {
@@ -545,6 +549,15 @@ const DealModal = ({ deal, isOpen, onClose, onSave, onUpdate, onDelete }: DealMo
                 <FileText className="w-3.5 h-3.5" /> Gerar Proposta
               </button>
             )}
+            {canOrdemServico && (
+              <button
+                type="button"
+                onClick={() => setShowOs(true)}
+                className="flex items-center gap-1.5 px-3 py-2 text-sm text-primary hover:bg-primary/10 rounded-lg transition-colors"
+              >
+                <ClipboardCheck className="w-3.5 h-3.5" /> Ordem de Serviço
+              </button>
+            )}
             <div className="flex-1" />
             <button type="button" onClick={onClose} className="px-4 py-2 text-sm text-muted-foreground hover:bg-muted rounded-lg transition-colors">Cancelar</button>
             <button
@@ -564,6 +577,7 @@ const DealModal = ({ deal, isOpen, onClose, onSave, onUpdate, onDelete }: DealMo
           onClose={() => setShowProposta(false)}
         />
       )}
+      {canOrdemServico && deal && <OrdemServicoModal deal={deal} isOpen={showOs} onClose={() => setShowOs(false)} />}
     </div>
   );
 };

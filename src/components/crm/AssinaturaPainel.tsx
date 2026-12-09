@@ -1,0 +1,147 @@
+import { useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Copy, Loader2, MessageCircle } from 'lucide-react';
+import { toast } from 'sonner';
+import { supabase } from '@/lib/supabase';
+import { fetchAssinaturaPdfUrl, sendWhatsappMessage } from '@/lib/whatsapp-api';
+
+export interface AssinaturaLinha {
+  id: string;
+  status: 'pendente' | 'visualizada' | 'assinada' | 'cancelada';
+  created_at: string;
+  expira_em: string;
+  assinada_em: string | null;
+  assinante_nome: string | null;
+}
+
+const STATUS: Record<AssinaturaLinha['status'], { texto: string; classe: string }> = {
+  pendente: { texto: 'Aguardando o cliente', classe: 'bg-muted text-muted-foreground' },
+  visualizada: { texto: 'Cliente abriu', classe: 'bg-amber-100 text-amber-800' },
+  assinada: { texto: 'Assinada', classe: 'bg-green-100 text-green-800' },
+  cancelada: { texto: 'Substituída', classe: 'bg-muted text-muted-foreground line-through' },
+};
+
+/**
+ * Link de assinatura recém-gerado (copiar ou enviar pelo WhatsApp) e o histórico dos pedidos deste negócio.
+ * Usado pela proposta e pela ordem de serviço.
+ */
+export default function AssinaturaPainel({
+  dealId,
+  tipo,
+  link,
+  conversationId,
+  windowOpen,
+  mensagem,
+  enabled,
+}: {
+  dealId: string;
+  tipo: 'proposta' | 'os';
+  /** Link recém-gerado nesta tela (null = nenhum). */
+  link: string | null;
+  /** Conversa de WhatsApp do lead, se houver. */
+  conversationId: string | null;
+  /** Janela de 24h do WhatsApp aberta? */
+  windowOpen: boolean;
+  /** Texto enviado ao cliente; recebe o link. */
+  mensagem: (link: string) => string;
+  enabled: boolean;
+}) {
+  const queryClient = useQueryClient();
+  const [enviando, setEnviando] = useState(false);
+
+  // Pedidos de assinatura deste negócio (o banco só mostra ao dono do negócio e ao Head).
+  const pedidos = useQuery({
+    queryKey: ['deal-assinaturas', dealId, tipo],
+    enabled,
+    refetchInterval: 20_000,
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from('assinaturas')
+        .select('id, status, created_at, expira_em, assinada_em, assinante_nome')
+        .eq('deal_id', dealId)
+        .eq('tipo', tipo)
+        .order('created_at', { ascending: false })
+        .limit(5);
+      if (error) throw error;
+      return (data ?? []) as AssinaturaLinha[];
+    },
+  });
+
+  if (!link && !(pedidos.data?.length ?? 0)) return null;
+
+  const copiar = async () => {
+    if (!link) return;
+    try {
+      await navigator.clipboard.writeText(link);
+      toast.success('Link copiado');
+    } catch {
+      toast.error('Não consegui copiar. Selecione o link e copie manualmente.');
+    }
+  };
+
+  const enviar = async () => {
+    if (!link || !conversationId) return;
+    if (!window.confirm('Enviar o link para o cliente pelo WhatsApp agora?')) return;
+    setEnviando(true);
+    try {
+      await sendWhatsappMessage(conversationId, mensagem(link));
+      toast.success('Link enviado pelo WhatsApp');
+      queryClient.invalidateQueries({ queryKey: ['wa-messages'] });
+      queryClient.invalidateQueries({ queryKey: ['wa-conversations'] });
+    } catch (err) {
+      toast.error((err as Error).message);
+    } finally {
+      setEnviando(false);
+    }
+  };
+
+  const abrir = async (id: string) => {
+    try {
+      window.open((await fetchAssinaturaPdfUrl(id)).pdf_url, '_blank', 'noopener');
+    } catch (err) {
+      toast.error((err as Error).message);
+    }
+  };
+
+  return (
+    <div className="px-4 py-3 border-t border-border bg-muted/30 shrink-0 space-y-2 text-sm" data-testid="painel-assinatura">
+      {link && (
+        <div className="space-y-1.5">
+          <p className="text-xs text-muted-foreground">Link de assinatura (vale 15 dias; envie ao cliente):</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <input readOnly value={link} onFocus={e => e.currentTarget.select()} className="min-w-0 flex-1 rounded-md border border-border bg-background px-2 py-1.5 text-xs" />
+            <button onClick={copiar} className="flex items-center gap-1.5 rounded-md bg-muted px-3 py-1.5 text-xs text-card-foreground hover:bg-accent">
+              <Copy className="w-3.5 h-3.5" /> Copiar
+            </button>
+            {conversationId && (
+              <button
+                onClick={enviar}
+                disabled={enviando || !windowOpen}
+                title={windowOpen ? 'Envia o link ao cliente pela conversa de WhatsApp' : 'Janela de 24h fechada: copie o link e envie por outro canal'}
+                className="flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs text-primary-foreground hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {enviando ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <MessageCircle className="w-3.5 h-3.5" />}
+                Enviar link pelo WhatsApp
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+      {(pedidos.data ?? []).map(a => (
+        <div key={a.id} className="flex flex-wrap items-center gap-2 text-xs">
+          <span className={'rounded-full px-2 py-0.5 font-medium ' + STATUS[a.status].classe}>{STATUS[a.status].texto}</span>
+          <span className="text-muted-foreground">
+            {a.status === 'assinada' && a.assinada_em
+              ? `${new Date(a.assinada_em).toLocaleString('pt-BR')} · ${a.assinante_nome ?? ''}`
+              : `gerado em ${new Date(a.created_at).toLocaleString('pt-BR')}`}
+          </span>
+          {a.status !== 'cancelada' && (
+            <button onClick={() => abrir(a.id)} className="text-primary underline">
+              {a.status === 'assinada' ? 'Abrir PDF assinado' : 'Abrir PDF enviado'}
+            </button>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}

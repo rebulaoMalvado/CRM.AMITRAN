@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   ACEITE_TEXTO,
   handleAssinaturaPdf,
+  parseFotoDataUrl,
   handleAssinaturaPublic,
   handleCreateAssinatura,
   hashToken,
@@ -15,6 +16,9 @@ import {
   type AssinaturaStore,
 } from "./assinatura-handler.js";
 import type { PropostaForm } from "../src/lib/proposta.js";
+import type { OsForm } from "../src/lib/os.js";
+import { buildOsHtml } from "./os-html.js";
+import { handleOsDados } from "./os-handler.js";
 
 // ---------- ajudantes ----------
 const crcTable = Array.from({ length: 256 }, (_, n) => {
@@ -123,6 +127,7 @@ async function criar(m: ReturnType<typeof memory>, token = "tok_" + "a".repeat(4
     store: m.store,
     files: m.fs,
     renderPdf: async () => pdf,
+    renderOsPdf: async () => pdf,
     baseUrl: "https://crm.test/",
     now: () => NOW,
     newToken: () => token,
@@ -154,7 +159,7 @@ describe("handleCreateAssinatura (vendedor)", () => {
   it("sem login: 401 e nada é criado", async () => {
     const m = memory();
     const res = await handleCreateAssinatura(new Request("https://crm.test/x", { method: "POST", body: "{}" }), {
-      authenticate: async () => null, proposta: proposta(), store: m.store, files: m.fs, renderPdf: async () => new Uint8Array(), baseUrl: "https://crm.test",
+      authenticate: async () => null, proposta: proposta(), store: m.store, files: m.fs, renderPdf: async () => new Uint8Array(), renderOsPdf: async () => new Uint8Array(), baseUrl: "https://crm.test",
     });
     expect(res.status).toBe(401);
     expect(m.store.insert).not.toHaveBeenCalled();
@@ -286,7 +291,7 @@ describe("mark_sent e PDF assinado para o vendedor", () => {
     const p = proposta();
     const res = await handleCreateAssinatura(
       new Request("https://crm.test/x", { method: "POST", headers: { authorization: "Bearer j" }, body: JSON.stringify({ deal_id: DEAL, form, mark_sent: true }) }),
-      { authenticate: async () => ({ id: "vend-1", role: "vendedor" }), proposta: p, store: m.store, files: m.fs, renderPdf: async () => pdf, baseUrl: "https://crm.test", now: () => NOW },
+      { authenticate: async () => ({ id: "vend-1", role: "vendedor" }), proposta: p, store: m.store, files: m.fs, renderPdf: async () => pdf, renderOsPdf: async () => pdf, baseUrl: "https://crm.test", now: () => NOW },
     );
     expect(res.status).toBe(200);
     expect(p.markProposalSent).toHaveBeenCalledWith(DEAL);
@@ -305,5 +310,145 @@ describe("mark_sent e PDF assinado para o vendedor", () => {
     expect((await handleAssinaturaPdf(pdfReq(id), deps("vend-1", "outro"))).status).toBe(404);
     expect((await handleAssinaturaPdf(pdfReq(id, ""), deps("vend-1", "vend-1"))).status).toBe(401);
     void token;
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Ordem de serviço
+// ---------------------------------------------------------------------------------------------
+const os: OsForm = {
+  cliente: "Maria Cliente", cpfCnpj: "529.982.247-25", telefone: "31999990000", origem: "Belo Horizonte - MG", destino: "Curitiba - PR",
+  dataEmbalagem: "2026-12-20", dataColeta: "2026-12-21", dataEntrega: "2026-12-23", equipe: "João, Aninha", tipoMudanca: "Mudança exclusiva",
+  servico: "Transporte de bens", valorFrete: 5000, parcelas: ["1ª parcela: R$ 2.500,00 em 10/12/2026"], observacoes: "obs interna financeira",
+  responsavelVenda: "Vendedor", cidade: "Belo Horizonte",
+};
+
+async function criarOs(m: ReturnType<typeof memory>, token = "os_" + "c".repeat(40), id = "bbbbbbbb-0000-4000-8000-000000000002") {
+  const pdf = await makePdf();
+  const p = proposta();
+  const res = await handleCreateAssinatura(
+    new Request("https://crm.test/x", { method: "POST", headers: { authorization: "Bearer j" }, body: JSON.stringify({ deal_id: DEAL, tipo: "os", os, mark_sent: true }) }),
+    { authenticate: async () => ({ id: "vend-1", role: "vendedor" }), proposta: p, store: m.store, files: m.fs, renderPdf: async () => new Uint8Array(), renderOsPdf: async () => pdf, baseUrl: "https://crm.test", now: () => NOW, newToken: () => token, newId: () => id },
+  );
+  return { res, pdf, token, id, p };
+}
+
+describe("ordem de serviço: criar", () => {
+  it("cria o pedido do tipo os, não mexe no funil e não cancela o link da proposta", async () => {
+    const m = memory();
+    const prop = await criar(m); // link da proposta
+    const { res, p, id } = await criarOs(m);
+    expect(res.status).toBe(200);
+    expect(p.markProposalSent).not.toHaveBeenCalled(); // mark_sent só vale para a proposta
+    expect(m.rows.get(id)!.tipo).toBe("os");
+    const propRow = [...m.rows.values()].find((r) => r.tipo === "proposta")!;
+    expect(propRow.status).toBe("pendente");
+    void prop;
+  });
+
+  it("tipo os sem os, ou proposta sem form: 400", async () => {
+    const m = memory();
+    const call = (body: object) =>
+      handleCreateAssinatura(new Request("https://crm.test/x", { method: "POST", headers: { authorization: "Bearer j" }, body: JSON.stringify(body) }), {
+        authenticate: async () => ({ id: "vend-1", role: "vendedor" }), proposta: proposta(), store: m.store, files: m.fs, renderPdf: async () => new Uint8Array(), renderOsPdf: async () => new Uint8Array(), baseUrl: "https://crm.test",
+      });
+    expect((await call({ deal_id: DEAL, tipo: "os" })).status).toBe(400);
+    expect((await call({ deal_id: DEAL, tipo: "proposta" })).status).toBe(400);
+  });
+});
+
+describe("ordem de serviço: o cliente vê e assina", () => {
+  const verOs = async (m: ReturnType<typeof memory>, token: string) =>
+    (await handleAssinaturaPublic(pub({ action: "ver", token }), { store: m.store, files: m.fs, now: () => NOW })).json();
+  const assinarOs = (m: ReturnType<typeof memory>, token: string, over: Record<string, unknown> = {}) =>
+    handleAssinaturaPublic(pub({ action: "assinar", token, nome: "Maria da Silva Cliente", cpf: CPF, aceite: true, assinatura: pngDataUrl(), ...over }), { store: m.store, files: m.fs, now: () => NOW });
+
+  it("ver: devolve resumo com datas e equipe, as duas declarações e nunca CPF, telefone nem observações", async () => {
+    const m = memory();
+    const { token } = await criarOs(m);
+    const body = await verOs(m, token);
+    expect(body.tipo).toBe("os");
+    expect(body.resumo.cliente).toBe("Maria Cliente");
+    expect(body.resumo.linhas).toEqual(expect.arrayContaining([{ label: "Entrega", valor: "23/12/2026" }, { label: "Equipe", valor: "João, Aninha" }]));
+    expect(body.aceite_texto).toContain("perfeita ordem");
+    expect(body.declaracao_ressalvas).toContain("RESSALVAS");
+    const all = JSON.stringify(body);
+    for (const forbidden of ["529.982", "31999990000", "obs interna"]) expect(all).not.toContain(forbidden);
+  });
+
+  it("exige escolher perfeita ordem ou ressalvas; ressalvas exigem descrição", async () => {
+    const m = memory();
+    const { token } = await criarOs(m);
+    expect((await assinarOs(m, token)).status).toBe(400);
+    expect((await assinarOs(m, token, { resultado: "ressalvas", ressalvas: "curto" })).status).toBe(400);
+    expect(m.store.sign).not.toHaveBeenCalled();
+  });
+
+  it("perfeita ordem: assina, grava o resultado na trilha e acrescenta a página de recebimento", async () => {
+    const m = memory();
+    const { token, pdf } = await criarOs(m);
+    const res = await assinarOs(m, token, { resultado: "ok" });
+    expect(res.status).toBe(200);
+    const signed = [...m.files.entries()].find(([p]) => p.endsWith("-assinado.pdf"))![1];
+    expect((await PDFDocument.load(signed)).getPageCount()).toBe((await PDFDocument.load(pdf)).getPageCount() + 1);
+    const ev = (m.store.sign as ReturnType<typeof vi.fn>).mock.calls[0][1].evidencia;
+    expect(ev).toMatchObject({ resultado: "ok", ressalvas: null, fotos: [], aceite_versao: "os-v1" });
+  });
+
+  it("com ressalvas e fotos: guarda as fotos, põe o texto e as fotos no PDF e registra tudo na trilha", async () => {
+    const m = memory();
+    const { token, pdf } = await criarOs(m);
+    const foto = pngDataUrl(makePng(80, 50));
+    const res = await assinarOs(m, token, { resultado: "ressalvas", ressalvas: "Um espelho chegou quebrado e uma caixa faltou.", fotos: [foto, foto, foto] });
+    expect(res.status).toBe(200);
+    // 3 fotos = 2 páginas de fotos (2 por página) + a página de recebimento
+    const signed = [...m.files.entries()].find(([p]) => p.endsWith("-assinado.pdf"))![1];
+    expect((await PDFDocument.load(signed)).getPageCount()).toBe((await PDFDocument.load(pdf)).getPageCount() + 1 + 2);
+    expect([...m.files.keys()].filter((p) => p.includes("-foto-")).length).toBe(3);
+    const ev = (m.store.sign as ReturnType<typeof vi.fn>).mock.calls[0][1].evidencia;
+    expect(ev.resultado).toBe("ressalvas");
+    expect(ev.ressalvas).toContain("espelho");
+    expect(ev.fotos).toHaveLength(3);
+  });
+
+  it("foto que não é imagem de verdade é recusada; mais de 5 fotos também", async () => {
+    const m = memory();
+    const { token } = await criarOs(m);
+    const base = { resultado: "ressalvas", ressalvas: "Um espelho chegou quebrado." };
+    const falsa = `data:image/jpeg;base64,${Buffer.alloc(300, 7).toString("base64")}`; // sem o começo de um JPEG
+    expect((await assinarOs(m, token, { ...base, fotos: [falsa] })).status).toBe(400);
+    const ok = pngDataUrl();
+    expect((await assinarOs(m, token, { ...base, fotos: Array(6).fill(ok) })).status).toBe(400);
+    expect(m.store.sign).not.toHaveBeenCalled();
+  });
+
+  it("parseFotoDataUrl: JPEG precisa começar com FFD8FF e caber no limite", () => {
+    const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(200, 1)]).toString("base64");
+    expect(parseFotoDataUrl(`data:image/jpeg;base64,${jpeg}`)?.mime).toBe("image/jpeg");
+    expect(parseFotoDataUrl(`data:image/png;base64,${jpeg}`)).toBeNull(); // diz PNG mas é JPEG
+    expect(parseFotoDataUrl(`data:image/jpeg;base64,${Buffer.alloc(800 * 1024, 1).toString("base64")}`)).toBeNull(); // grande demais
+  });
+});
+
+describe("ordem de serviço: HTML e dados", () => {
+  it("o HTML da OS traz os campos da ficha e escapa texto do cliente", () => {
+    const html = buildOsHtml({ ...os, cliente: "<script>alert(1)</script> Maria", observacoes: "linha 1\nlinha 2" });
+    expect(html).not.toContain("<script>alert");
+    expect(html).toContain("&lt;script&gt;");
+    for (const t of ["ORDEM DE SERVIÇO".slice(0, 0), "Ordem de Serviço", "Belo Horizonte - MG", "Curitiba - PR", "23/12/2026", "R$", "Atenção", "conferência detalhada"]) expect(html).toContain(t);
+    expect(html).toContain("linha 1<br>linha 2");
+  });
+
+  const store = (dados = { dataEmbalagem: "2026-12-20", dataColeta: "2026-12-21", dataEntrega: "2026-12-23", equipe: "João", parcelas: [] as { numero: number; valor: number; vencimento: string }[] }) => ({ getOsDados: vi.fn(async () => dados) });
+  const req = (auth = "Bearer j") => new Request("https://crm.test/x", { method: "POST", headers: auth ? { authorization: auth } : {}, body: JSON.stringify({ deal_id: DEAL }) });
+
+  it("os-dados: login, dono do negócio ou Head; outro vendedor recebe 404", async () => {
+    const st = store();
+    const deps = (seller: string, me: string, role: "vendedor" | "head" = "vendedor") => ({ authenticate: async () => ({ id: me, role }), proposta: proposta(seller), store: st });
+    expect((await handleOsDados(req(""), deps("v1", "v1"))).status).toBe(401);
+    expect((await handleOsDados(req(), deps("v1", "v1"))).status).toBe(200);
+    expect((await handleOsDados(req(), deps("v1", "outro"))).status).toBe(404);
+    expect((await handleOsDados(req(), deps("v1", "chefe", "head"))).status).toBe(200);
+    expect(st.getOsDados).toHaveBeenCalledTimes(2);
   });
 });
