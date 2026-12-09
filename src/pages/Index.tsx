@@ -6,7 +6,6 @@ import KPICards from '@/components/crm/KPICards';
 import Charts from '@/components/crm/Charts';
 import Pipeline from '@/components/crm/Pipeline';
 import FilterBar from '@/components/crm/FilterBar';
-import CSVActions from '@/components/crm/CSVActions';
 import { TrashButton } from '@/components/crm/TrashModal';
 import { ChangePasswordButton } from '@/components/crm/ChangePasswordModal';
 import { BarChart3, ChevronDown, ChevronUp, LogOut, Users, FileBarChart, Briefcase, Wallet, DollarSign, MessageCircle, Map as MapIcon, CalendarDays } from 'lucide-react';
@@ -101,7 +100,6 @@ const CRMDashboard = () => {
                 <span className="hidden sm:inline">Relatório</span>
               </Link>
             )}
-            <CSVActions />
             <TrashButton />
             <ChangePasswordButton />
             <button

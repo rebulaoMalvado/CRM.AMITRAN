@@ -21,7 +21,6 @@ interface CRMContextType {
   restoreDeal: (id: string) => Promise<void>;
   purgeDeal: (id: string) => Promise<void>;
   moveDeal: (id: string, newStage: Stage) => Promise<void>;
-  importDeals: (newDeals: Omit<Deal, 'id' | 'sellerId' | 'sellerName' | 'updatedAt'>[]) => Promise<void>;
   filteredDeals: Deal[];
   getDealsByStage: (stage: Stage) => Deal[];
   refresh: () => Promise<void>;
@@ -234,26 +233,6 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
     [refresh]
   );
 
-  const importDeals = useCallback(
-    async (newDeals: Omit<Deal, 'id' | 'sellerId' | 'sellerName' | 'updatedAt'>[]) => {
-      if (!session) return;
-      const rows = newDeals.map(d => ({
-        ...dealToRow(d),
-        seller_id: session.user.id,
-        created_at: d.createdAt,
-      }));
-      const { data, error } = await supabase.from('deals').insert(rows).select();
-      if (error) {
-        toast.error('Erro ao importar: ' + error.message);
-        return;
-      }
-      const inserted = (data || []).map(r => rowToDeal(r as DealRow, profileMap));
-      setDeals(prev => [...inserted, ...prev]);
-      toast.success(`${inserted.length} leads importados`);
-    },
-    [session, profileMap]
-  );
-
   const filteredDeals = useMemo(() => {
     let result = [...deals];
 
@@ -305,7 +284,6 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
         restoreDeal,
         purgeDeal,
         moveDeal,
-        importDeals,
         filteredDeals,
         getDealsByStage,
         refresh,
