@@ -1,9 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { CheckCircle2, FileText, Loader2, Star } from 'lucide-react';
 import SignaturePad from '@/components/crm/SignaturePad';
 import { assinarDocumento, verAssinatura, type AssinaturaVista } from '@/lib/whatsapp-api';
 import { CONFORME_CONTRATO } from '@/lib/os';
+import { TERMOS_INVENTARIO, paraEnvio, totalComodos } from '@/lib/inventario';
+import InventarioPreenchimento, { comodosIniciais, type ComodoEdit } from '@/components/assinatura/InventarioPreenchimento';
 
 /** Estrelas de 1 a 5 (botões grandes, fáceis de tocar no celular). */
 const Estrelas = ({ label, valor, onChange }: { label: string; valor: number; onChange: (n: number) => void }) => (
@@ -51,6 +53,8 @@ export default function Assinar() {
   const [operacao, setOperacao] = useState(0);
   const [voltaria, setVoltaria] = useState(0);
   const [sugestoes, setSugestoes] = useState('');
+  // Só na relação de bens: os cômodos e os itens que o cliente preenche.
+  const [comodos, setComodos] = useState<ComodoEdit[]>(comodosIniciais);
   const [assinatura, setAssinatura] = useState<string | null>(null);
   const [enviando, setEnviando] = useState(false);
   const [falha, setFalha] = useState<string | null>(null);
@@ -68,8 +72,12 @@ export default function Assinar() {
   }, [token]);
 
   const isOs = vista?.tipo === 'os';
+  const isInv = vista?.tipo === 'inventario';
   const osOk = !isOs || (comercial > 0 && operacao > 0 && voltaria > 0);
-  const podeAssinar = nome.trim().split(/\s+/).length >= 2 && cpf.replace(/\D/g, '').length === 11 && aceite && !!assinatura && osOk && !enviando;
+  const bens = useMemo(() => paraEnvio(comodos), [comodos]);
+  const totalBens = useMemo(() => totalComodos(bens), [bens]);
+  const invOk = !isInv || bens.length > 0;
+  const podeAssinar = nome.trim().split(/\s+/).length >= 2 && cpf.replace(/\D/g, '').length === 11 && aceite && !!assinatura && osOk && invOk && !enviando;
 
   const assinar = async () => {
     if (!assinatura) return;
@@ -82,6 +90,7 @@ export default function Assinar() {
         cpf,
         assinatura,
         ...(isOs ? { avaliacao: { comercial, operacao, voltaria }, sugestoes: sugestoes.trim() || undefined } : {}),
+        ...(isInv ? { inventario: { comodos: bens } } : {}),
       });
       setPronto({ protocolo: r.protocolo, pdf_url: r.pdf_url });
     } catch (e) {
@@ -116,7 +125,7 @@ export default function Assinar() {
   return (
     <Shell>
       <section className="rounded-xl border border-border bg-card p-4">
-        <p className="text-xs text-muted-foreground">{isOs ? 'Ordem de serviço de' : 'Proposta para'}</p>
+        <p className="text-xs text-muted-foreground">{isOs ? 'Ordem de serviço de' : isInv ? 'Relação de bens de' : 'Proposta para'}</p>
         <h1 className="text-lg font-bold text-card-foreground">{r.cliente}</h1>
         <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
           {r.linhas.map(l => (
@@ -131,14 +140,14 @@ export default function Assinar() {
           className="mt-4 flex items-center justify-center gap-2 rounded-lg bg-muted px-4 py-2.5 text-sm font-medium text-card-foreground hover:bg-accent"
         >
           <FileText className="h-4 w-4" />
-          {jaAssinada ? 'Abrir o documento assinado (PDF)' : isOs ? 'Ver a ordem de serviço completa (PDF)' : 'Ler a proposta e o contrato completos (PDF)'}
+          {jaAssinada ? 'Abrir o documento assinado (PDF)' : isOs ? 'Ver a ordem de serviço completa (PDF)' : isInv ? 'Ler as condições de transporte (PDF)' : 'Ler a proposta e o contrato completos (PDF)'}
         </a>
       </section>
 
       {jaAssinada ? (
         <section className="rounded-xl border border-border bg-card p-5 text-center" data-testid="assinada">
           <CheckCircle2 className="mx-auto h-9 w-9 text-green-600" />
-          <h2 className="mt-2 text-base font-bold text-card-foreground">{isOs ? 'Recebimento confirmado' : 'Proposta assinada'}</h2>
+          <h2 className="mt-2 text-base font-bold text-card-foreground">{isOs ? 'Recebimento confirmado' : isInv ? 'Relação de bens assinada' : 'Proposta assinada'}</h2>
           <p className="mt-1 text-sm text-muted-foreground">
             {pronto ? <>Protocolo <strong>{pronto.protocolo}</strong>. </> : null}
             Guarde o PDF acima: ele traz a página de assinatura com a comprovação.
@@ -146,7 +155,23 @@ export default function Assinar() {
         </section>
       ) : (
         <section className="space-y-4 rounded-xl border border-border bg-card p-4">
-          <h2 className="text-base font-bold text-card-foreground">{isOs ? 'Confirmar o recebimento' : 'Assinar'}</h2>
+          <h2 className="text-base font-bold text-card-foreground">{isOs ? 'Confirmar o recebimento' : isInv ? 'Relacione os seus bens e assine' : 'Assinar'}</h2>
+          {isInv && (
+            <>
+              <InventarioPreenchimento comodos={comodos} onChange={setComodos} disabled={enviando} total={totalBens} />
+              <details className="rounded-lg bg-muted/50 p-3 text-xs text-muted-foreground" data-testid="termos-inventario">
+                <summary className="cursor-pointer text-sm font-medium text-card-foreground">Ler as condições de transporte (verso)</summary>
+                <div className="mt-2 space-y-2">
+                  {TERMOS_INVENTARIO.map(t => (
+                    <div key={t.titulo}>
+                      <p className="font-semibold text-card-foreground">{t.titulo}</p>
+                      {t.itens.map(i => <p key={i} className="whitespace-pre-line">{i}</p>)}
+                    </div>
+                  ))}
+                </div>
+              </details>
+            </>
+          )}
           {isOs && (
             <>
               <div className="rounded-lg bg-muted/50 p-3 text-xs text-muted-foreground space-y-1" data-testid="conforme-contrato">
@@ -211,7 +236,7 @@ export default function Assinar() {
             className="flex w-full items-center justify-center gap-2 rounded-lg bg-primary px-4 py-3 text-sm font-semibold text-primary-foreground disabled:cursor-not-allowed disabled:opacity-50"
           >
             {enviando && <Loader2 className="h-4 w-4 animate-spin" />}
-            {enviando ? 'Assinando...' : isOs ? 'Confirmar e assinar' : 'Assinar proposta'}
+            {enviando ? 'Assinando...' : isOs ? 'Confirmar e assinar' : isInv ? 'Assinar relação de bens' : 'Assinar proposta'}
           </button>
           <p className="text-center text-[11px] text-muted-foreground">
             Registramos data, hora, endereço IP e aparelho como comprovação, conforme a Lei 14.063/2020.

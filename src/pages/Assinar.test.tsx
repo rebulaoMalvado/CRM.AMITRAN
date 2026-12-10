@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const vista = {
   ok: true as const,
   status: 'visualizada' as const,
-  tipo: 'proposta' as 'proposta' | 'os',
+  tipo: 'proposta' as 'proposta' | 'os' | 'inventario',
   resumo: { cliente: 'Maria Cliente', linhas: [{ label: 'Origem', valor: 'Belo Horizonte' }, { label: 'Destino', valor: 'Curitiba' }], total: 'R$ 5.000,00' } as { cliente: string; linhas: { label: string; valor: string }[]; total?: string },
   pdf_url: 'https://files.test/proposta.pdf',
   expira_em: '2027-01-01T00:00:00Z',
@@ -144,6 +144,81 @@ describe('página pública de assinatura', () => {
     it('a proposta não mostra avaliação', async () => {
       await render();
       expect(container.querySelector('[data-testid="avaliacao"]')).toBeNull();
+    });
+  });
+  describe('relação de bens', () => {
+    const vistaInv = {
+      ...vista,
+      tipo: 'inventario' as const,
+      resumo: { cliente: 'Maria Cliente', linhas: [{ label: 'Origem', valor: 'Belo Horizonte' }] } as { cliente: string; linhas: { label: string; valor: string }[]; total?: string },
+      aceite_texto: 'Declaro, para todos os efeitos legais, serem da minha propriedade os itens desta relação.',
+    };
+    const q = (sel: string) => container.querySelector(sel) as HTMLInputElement;
+    const preencherAssinatura = async () => {
+      await act(async () => setValue(q('input[autocomplete="name"]'), 'Maria da Silva'));
+      await act(async () => setValue(q('input[placeholder="000.000.000-00"]'), '52998224725'));
+      await act(async () => button('desenhar').click());
+      await act(async () => (container.querySelector('input[type="checkbox"]') as HTMLInputElement).click());
+    };
+    const exemplo = async (texto: string) => act(async () => button(`+ ${texto}`).click());
+
+    it('mostra os cômodos com exemplos, o link das condições e só libera com pelo menos um bem', async () => {
+      verAssinatura.mockResolvedValueOnce(vistaInv);
+      await render();
+      for (const c of ['Quarto de casal', 'Quarto do filho 1', 'Sala de estar', 'Copa', 'Cozinha']) expect(container.querySelector(`[data-testid="comodo-${c}"]`)).toBeTruthy();
+      expect(container.querySelector('a[href="https://files.test/proposta.pdf"]')?.textContent).toContain('condições de transporte');
+      expect(container.querySelector('[data-testid="termos-inventario"]')?.textContent).toContain('Foro');
+      await preencherAssinatura();
+      expect(button('Assinar relação de bens').disabled).toBe(true); // nenhum bem relacionado
+      await exemplo('Cama de casal com colchão');
+      expect(button('Assinar relação de bens').disabled).toBe(false);
+    });
+
+    it('um toque no exemplo adiciona a linha; quantidade e valor entram no total (jeito brasileiro) e vão ao servidor', async () => {
+      verAssinatura.mockResolvedValueOnce(vistaInv);
+      await render();
+      await exemplo('Cama de casal com colchão');
+      await exemplo('Geladeira');
+      const quarto = container.querySelector('[data-testid="comodo-Quarto de casal"]')!;
+      expect((quarto.querySelector('input[aria-label="Item (Quarto de casal)"]') as HTMLInputElement).value).toBe('Cama de casal com colchão');
+      await act(async () => setValue(quarto.querySelector('input[aria-label="Quantidade (Cama de casal com colchão)"]') as HTMLInputElement, '2'));
+      await act(async () => setValue(quarto.querySelector('input[aria-label="Valor de cada (Cama de casal com colchão)"]') as HTMLInputElement, '1.500,50'));
+      expect(container.querySelector('[data-testid="inventario-total"]')?.textContent).toContain('R$ 3.001,00');
+      await preencherAssinatura();
+      await act(async () => button('Assinar relação de bens').click());
+      expect(assinarDocumento).toHaveBeenCalledWith(
+        expect.objectContaining({
+          inventario: {
+            comodos: [
+              { nome: 'Quarto de casal', itens: [{ item: 'Cama de casal com colchão', quantidade: 2, valor: 1500.5 }] },
+              { nome: 'Cozinha', itens: [{ item: 'Geladeira', quantidade: 1, valor: 0 }] },
+            ],
+          },
+        }),
+      );
+      expect(container.textContent).toContain('Relação de bens assinada');
+    });
+
+    it('permite acrescentar outro cômodo e remover uma linha; linha sem nome não conta', async () => {
+      verAssinatura.mockResolvedValueOnce(vistaInv);
+      await render();
+      await act(async () => setValue(q('input[aria-label="Nome do novo cômodo"]'), 'Varanda'));
+      // o botão do cômodo novo se chama só "Adicionar" (os outros são "Adicionar item")
+      await act(async () => ([...container.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Adicionar') as HTMLButtonElement).click());
+      const varanda = container.querySelector('[data-testid="comodo-Varanda"]')!;
+      expect(varanda.querySelectorAll('[data-testid="item-linha"]')).toHaveLength(1);
+      await preencherAssinatura();
+      expect(button('Assinar relação de bens').disabled).toBe(true); // a linha nova está sem nome
+      await act(async () => setValue(varanda.querySelector('input[aria-label="Item (Varanda)"]') as HTMLInputElement, 'Rede de descanso'));
+      expect(button('Assinar relação de bens').disabled).toBe(false);
+      await act(async () => (varanda.querySelector('button[aria-label="Remover item"]') as HTMLButtonElement).click());
+      expect(varanda.querySelectorAll('[data-testid="item-linha"]')).toHaveLength(0);
+      expect(button('Assinar relação de bens').disabled).toBe(true);
+    });
+
+    it('a proposta não mostra a relação de bens', async () => {
+      await render();
+      expect(container.querySelector('[data-testid="inventario"]')).toBeNull();
     });
   });
 });

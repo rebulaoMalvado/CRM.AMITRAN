@@ -4,6 +4,7 @@ import { Copy, Loader2, MessageCircle } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '@/lib/supabase';
 import { fetchAssinaturaPdfUrl, sendWhatsappMessage } from '@/lib/whatsapp-api';
+import { reaisTexto } from '@/lib/inventario';
 
 export interface AssinaturaLinha {
   id: string;
@@ -13,7 +14,12 @@ export interface AssinaturaLinha {
   assinada_em: string | null;
   assinante_nome: string | null;
   /** Trilha da assinatura; na ordem de serviço traz a avaliação do cliente. */
-  evidencia: { avaliacao?: { comercial: number; operacao: number; voltaria: number }; sugestoes?: string | null } | null;
+  evidencia: {
+    avaliacao?: { comercial: number; operacao: number; voltaria: number };
+    sugestoes?: string | null;
+    /** Relação de bens: o que o cliente declarou. */
+    inventario?: { total: number; itens: number };
+  } | null;
 }
 
 const STATUS: Record<AssinaturaLinha['status'], { texto: string; classe: string }> = {
@@ -37,7 +43,7 @@ export default function AssinaturaPainel({
   enabled,
 }: {
   dealId: string;
-  tipo: 'proposta' | 'os';
+  tipo: 'proposta' | 'os' | 'inventario';
   /** Link recém-gerado nesta tela (null = nenhum). */
   link: string | null;
   /** Conversa de WhatsApp do lead, se houver. */
@@ -140,6 +146,11 @@ export default function AssinaturaPainel({
           {a.evidencia?.avaliacao && (
             <span className="text-muted-foreground" data-testid="avaliacao-cliente">
               Comercial {a.evidencia.avaliacao.comercial}/5 · Operação {a.evidencia.avaliacao.operacao}/5 · Voltaria {a.evidencia.avaliacao.voltaria}/10
+            </span>
+          )}
+          {a.evidencia?.inventario && (
+            <span className="text-muted-foreground" data-testid="inventario-cliente">
+              {a.evidencia.inventario.itens} {a.evidencia.inventario.itens === 1 ? 'item' : 'itens'} · total para o seguro {reaisTexto(a.evidencia.inventario.total)}
             </span>
           )}
           {a.evidencia?.sugestoes && (

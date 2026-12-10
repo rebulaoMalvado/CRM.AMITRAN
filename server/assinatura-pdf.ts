@@ -31,7 +31,7 @@ const formatBR = (d: Date): string =>
   new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", dateStyle: "short", timeStyle: "medium" }).format(d);
 
 /** Quebra o texto em linhas que cabem na largura. */
-function wrap(text: string, font: PDFFont, size: number, maxWidth: number): string[] {
+export function wrap(text: string, font: PDFFont, size: number, maxWidth: number): string[] {
   const out: string[] = [];
   for (const paragraph of text.split("\n")) {
     let line = "";
@@ -58,7 +58,7 @@ function wrap(text: string, font: PDFFont, size: number, maxWidth: number): stri
 }
 
 /** Tira o que o Helvetica padrão (WinAnsi) não consegue desenhar, para nunca derrubar a assinatura por um caractere estranho. */
-const safe = (s: string) => s.replace(/[^ -~ -ÿ]/g, "?");
+export const safe = (s: string) => s.replace(/[^ -~ -ÿ]/g, "?");
 
 /**
  * Devolve o PDF original com UMA PÁGINA DE ASSINATURA no fim: quem assinou, quando, de onde, o texto do aceite,
