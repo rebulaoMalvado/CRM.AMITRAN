@@ -149,8 +149,8 @@ export async function buildInventarioPdf(input: InventarioPdfInput): Promise<Uin
   text("CONDIÇÕES DE TRANSPORTE (VERSO DO INVENTÁRIO)", { font: bold, size: 11, gap: 6 });
   for (const secao of TERMOS_INVENTARIO) {
     need(40);
-    text(secao.titulo, { font: bold, size: 8.5, gap: 1 });
-    for (const t of secao.itens) text(t, { size: 8, gap: 2 });
+    text(secao.titulo, { font: bold, size: 8.2, gap: 1 });
+    for (const t of secao.itens) text(t, { size: 7.6, gap: 1.5 });
     y -= 3;
   }
 

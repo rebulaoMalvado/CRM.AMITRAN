@@ -167,7 +167,7 @@ describe('página pública de assinatura', () => {
       await render();
       for (const c of ['Quarto de casal', 'Quarto do filho 1', 'Sala de estar', 'Copa', 'Cozinha']) expect(container.querySelector(`[data-testid="comodo-${c}"]`)).toBeTruthy();
       expect(container.querySelector('a[href="https://files.test/proposta.pdf"]')?.textContent).toContain('condições de transporte');
-      expect(container.querySelector('[data-testid="termos-inventario"]')?.textContent).toContain('Foro');
+      expect(container.querySelector('[data-testid="termos-inventario"]')?.textContent).toContain('foro');
       await preencherAssinatura();
       expect(button('Assinar relação de bens').disabled).toBe(true); // nenhum bem relacionado
       await exemplo('Cama de casal com colchão');

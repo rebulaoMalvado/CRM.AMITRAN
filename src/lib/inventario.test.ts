@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { COMODOS_PADRAO, DECLARACAO_INVENTARIO, TERMOS_INVENTARIO, contaItens, paraEnvio, parseValorBR, reaisTexto, subtotalItem, totalComodos } from './inventario';
+import { AVISO_TV, COMODOS_PADRAO, DECLARACAO_INVENTARIO, TERMOS_INVENTARIO, contaItens, paraEnvio, parseValorBR, reaisTexto, subtotalItem, totalComodos } from './inventario';
 
 describe('relação de bens: contas e conteúdo', () => {
   const comodos = [
@@ -31,6 +31,15 @@ describe('relação de bens: contas e conteúdo', () => {
     expect(DECLARACAO_INVENTARIO).not.toContain('11,90');
     expect(TERMOS_INVENTARIO.map(t => t.titulo.slice(0, 1))).toEqual(['1', '2', '3', '4']);
     expect(TERMOS_INVENTARIO.flatMap(t => t.itens).join(' ')).toContain('Belo Horizonte/MG');
+  });
+
+  it('os termos não voltam a ter os erros de português do texto original', () => {
+    const tudo = [...TERMOS_INVENTARIO.flatMap(t => [t.titulo, ...t.itens]), DECLARACAO_INVENTARIO, AVISO_TV].join(' ');
+    for (const erro of ['responsabilizara', 'desobrigara', 'deveram', 'atendera', 'providenciara', 'representara', 'emitira', 'devera', 'xicaras', 'analises', 'vicio', 'renuncia', 'ate 20', 'e etc', 'sequência listada abaixo.?', 'Será verificado os', 'tornando-se', 'consignado,']) {
+      expect(tudo).not.toContain(erro);
+    }
+    expect(tudo).toContain('responsabilizará');
+    expect(tudo).toContain('vício intrínseco');
   });
 });
 

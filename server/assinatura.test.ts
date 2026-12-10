@@ -501,7 +501,7 @@ describe("relação de bens", () => {
     expect(row.tipo).toBe("inventario");
     expect(row.snapshot).toEqual(base);
     const termos = m.files.get(row.pdf_path)!;
-    expect((await PDFDocument.load(termos)).getPageCount()).toBeGreaterThanOrEqual(2); // capa + condições
+    expect((await PDFDocument.load(termos)).getPageCount()).toBe(2); // capa + UMA página de condições (não vaza para uma terceira)
     expect(temTexto(termos, "CONDIÇÕES DE TRANSPORTE")).toBe(true);
     expect([...m.rows.values()].find((r) => r.tipo === "proposta")!.status).toBe("pendente");
   });
