@@ -1,5 +1,5 @@
 -- 010: a relação de bens (inventário para averbação do seguro) vira um terceiro tipo de documento assinado.
--- NÃO APLICADO ainda (aplicar antes de publicar o código que cria esse tipo).
+-- APLICADO em 2026-12-10 (migration "assinatura_relacao_de_bens").
 --
 -- O cliente recebe um link depois que a mudança está fechada, relaciona os bens de cada cômodo (item, quantidade e
 -- valor), lê os termos do inventário e assina. O que ele preencheu fica na trilha (assinaturas.evidencia ->
