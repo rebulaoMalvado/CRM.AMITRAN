@@ -2,7 +2,7 @@
 -- NÃO APLICADO ainda (aplicar antes de publicar o código que cria esse tipo).
 --
 -- O cliente recebe um link depois que a mudança está fechada, relaciona os bens de cada cômodo (item, quantidade e
--- valor), lê as condições de transporte e assina. O que ele preencheu fica na trilha (assinaturas.evidencia ->
+-- valor), lê os termos do inventário e assina. O que ele preencheu fica na trilha (assinaturas.evidencia ->
 -- 'inventario') e no PDF assinado. Nada muda nas permissões: só o servidor grava; o dono do negócio e o Head leem.
 
 begin;

@@ -25,7 +25,7 @@ describe('relação de bens: contas e conteúdo', () => {
     for (const c of COMODOS_PADRAO) expect(c.exemplos.length).toBeGreaterThan(2);
   });
 
-  it('a declaração usa os valores da aba Inventário e os termos têm as 4 seções do verso', () => {
+  it('a declaração usa os valores da aba Inventário e os termos têm as 4 seções', () => {
     expect(DECLARACAO_INVENTARIO).toContain('R$ 22,80');
     expect(DECLARACAO_INVENTARIO).toContain('R$ 48,80');
     expect(DECLARACAO_INVENTARIO).not.toContain('11,90');

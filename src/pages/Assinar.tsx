@@ -140,7 +140,7 @@ export default function Assinar() {
           className="mt-4 flex items-center justify-center gap-2 rounded-lg bg-muted px-4 py-2.5 text-sm font-medium text-card-foreground hover:bg-accent"
         >
           <FileText className="h-4 w-4" />
-          {jaAssinada ? 'Abrir o documento assinado (PDF)' : isOs ? 'Ver a ordem de serviço completa (PDF)' : isInv ? 'Ler as condições de transporte (PDF)' : 'Ler a proposta e o contrato completos (PDF)'}
+          {jaAssinada ? 'Abrir o documento assinado (PDF)' : isOs ? 'Ver a ordem de serviço completa (PDF)' : isInv ? 'Ler os termos do inventário (PDF)' : 'Ler a proposta e o contrato completos (PDF)'}
         </a>
       </section>
 
@@ -160,7 +160,7 @@ export default function Assinar() {
             <>
               <InventarioPreenchimento comodos={comodos} onChange={setComodos} disabled={enviando} total={totalBens} />
               <details className="rounded-lg bg-muted/50 p-3 text-xs text-muted-foreground" data-testid="termos-inventario">
-                <summary className="cursor-pointer text-sm font-medium text-card-foreground">Ler as condições de transporte (verso)</summary>
+                <summary className="cursor-pointer text-sm font-medium text-card-foreground">Ler os termos do inventário</summary>
                 <div className="mt-2 space-y-2">
                   {TERMOS_INVENTARIO.map(t => (
                     <div key={t.titulo}>

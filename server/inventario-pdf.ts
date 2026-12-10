@@ -28,7 +28,7 @@ const dataBR = (d: Date) => new Intl.DateTimeFormat("pt-BR", { timeZone: "Americ
 
 /**
  * PDF da relação de bens: cabeçalho, bens de cada cômodo (item, quantidade, valor), total para o seguro, a declaração
- * do cliente e as condições de transporte (verso). Desenhado direto com pdf-lib (sem navegador), então roda na mesma
+ * do cliente e os termos do inventário. Desenhado direto com pdf-lib (sem navegador), então roda na mesma
  * função pública que recebe a assinatura.
  */
 export async function buildInventarioPdf(input: InventarioPdfInput): Promise<Uint8Array> {
@@ -143,10 +143,10 @@ export async function buildInventarioPdf(input: InventarioPdfInput): Promise<Uin
   text("DECLARAÇÃO DO CLIENTE", { font: bold, size: 8, color: muted });
   text(DECLARACAO_INVENTARIO, { size: 9, gap: 8 });
 
-  // ---- Condições de transporte (verso) ----
+  // ---- Termos do inventário ----
   page = pdf.addPage(A4);
   y = top;
-  text("CONDIÇÕES DE TRANSPORTE (VERSO DO INVENTÁRIO)", { font: bold, size: 11, gap: 6 });
+  text("TERMOS DO INVENTÁRIO", { font: bold, size: 11, gap: 6 });
   for (const secao of TERMOS_INVENTARIO) {
     need(40);
     text(secao.titulo, { font: bold, size: 8.2, gap: 1 });

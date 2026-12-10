@@ -11,7 +11,7 @@ import AssinaturaPainel from './AssinaturaPainel';
 
 /**
  * Relação de bens para averbação do seguro: depois que a mudança está fechada, o vendedor gera o link; o cliente
- * relaciona os bens de cada cômodo (item, quantidade e valor), lê as condições de transporte e assina.
+ * relaciona os bens de cada cômodo (item, quantidade e valor), lê os termos do inventário e assina.
  */
 export default function InventarioModal({ deal, isOpen, onClose }: { deal: Deal; isOpen: boolean; onClose: () => void }) {
   const queryClient = useQueryClient();
@@ -56,7 +56,7 @@ export default function InventarioModal({ deal, isOpen, onClose }: { deal: Deal;
         <div className="flex items-center justify-between p-5 border-b border-border shrink-0">
           <div>
             <h2 className="text-lg font-bold text-card-foreground">Relação de bens (seguro)</h2>
-            <p className="text-xs text-muted-foreground mt-0.5">O cliente relaciona os bens de cada cômodo (item, quantidade e valor), lê as condições de transporte e assina.</p>
+            <p className="text-xs text-muted-foreground mt-0.5">O cliente relaciona os bens de cada cômodo (item, quantidade e valor), lê os termos do inventário e assina.</p>
           </div>
           <button onClick={onClose} aria-label="Fechar" className="p-2 rounded-lg hover:bg-muted transition-colors"><X className="w-4 h-4" /></button>
         </div>
@@ -77,7 +77,7 @@ export default function InventarioModal({ deal, isOpen, onClose }: { deal: Deal;
           enabled={isOpen}
           mensagem={l => {
             const primeiro = (form.cliente || '').trim().split(/\s+/)[0];
-            return `Olá${primeiro ? `, ${primeiro}` : ''}! Para a averbação do seguro da sua mudança, precisamos da relação dos seus bens. Segue o link: ${l}\n\nVocê relaciona os itens de cada cômodo (nome, quantidade e valor), lê as condições de transporte e assina na tela do celular. Qualquer dúvida, é só falar comigo!`;
+            return `Olá${primeiro ? `, ${primeiro}` : ''}! Para a averbação do seguro da sua mudança, precisamos da relação dos seus bens. Segue o link: ${l}\n\nVocê relaciona os itens de cada cômodo (nome, quantidade e valor), lê os termos do inventário e assina na tela do celular. Qualquer dúvida, é só falar comigo!`;
           }}
         />
 

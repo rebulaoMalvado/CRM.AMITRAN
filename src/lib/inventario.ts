@@ -1,6 +1,6 @@
 /**
  * Relação de bens para averbação do seguro: depois que a mudança está fechada, o cliente recebe um link, preenche os
- * bens de cada cômodo (item, quantidade e valor) e assina. Os termos são os do "Inventário verso" da Amitran.
+ * bens de cada cômodo (item, quantidade e valor) e assina. Os termos são os do inventário da Amitran.
  */
 
 /** O que o vendedor confere antes de gerar o link (o cliente não edita isso). */
@@ -62,7 +62,7 @@ export const DECLARACAO_INVENTARIO =
 
 export const AVISO_TV = 'Os televisores serão verificados pelos nossos profissionais, na origem e no destino, para ver se algum tem LED queimado ou soltando.';
 
-/** Condições de transporte (o "verso" do inventário): texto da Amitran, com a ortografia e a gramática corrigidas. */
+/** Termos do inventário (condições de transporte): texto da Amitran, com a ortografia e a gramática corrigidas. */
 export const TERMOS_INVENTARIO: { titulo: string; itens: string[] }[] = [
   {
     titulo: '1 - Do manuseio e transporte',
