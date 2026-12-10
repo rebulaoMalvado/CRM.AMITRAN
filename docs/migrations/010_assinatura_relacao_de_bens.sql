@@ -1,0 +1,18 @@
+-- 010: a relação de bens (inventário para averbação do seguro) vira um terceiro tipo de documento assinado.
+-- APLICADO em 2026-12-10 (migration "assinatura_relacao_de_bens").
+--
+-- O cliente recebe um link depois que a mudança está fechada, relaciona os bens de cada cômodo (item, quantidade e
+-- valor), lê os termos do inventário e assina. O que ele preencheu fica na trilha (assinaturas.evidencia ->
+-- 'inventario') e no PDF assinado. Nada muda nas permissões: só o servidor grava; o dono do negócio e o Head leem.
+
+begin;
+
+alter table public.assinaturas drop constraint if exists assinaturas_tipo_check;
+alter table public.assinaturas
+  add constraint assinaturas_tipo_check check (tipo in ('proposta', 'os', 'inventario'));
+
+commit;
+
+-- Para desfazer (só se não houver nenhuma relação de bens criada):
+--   alter table public.assinaturas drop constraint assinaturas_tipo_check;
+--   alter table public.assinaturas add constraint assinaturas_tipo_check check (tipo in ('proposta', 'os'));

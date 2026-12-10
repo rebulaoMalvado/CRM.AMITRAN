@@ -1,4 +1,4 @@
-import { deflateSync } from "node:zlib";
+import { deflateSync, inflateSync } from "node:zlib";
 import { PDFDocument } from "pdf-lib";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -440,5 +440,120 @@ describe("ordem de serviço: HTML e dados", () => {
     expect((await handleOsDados(req(), deps("v1", "outro"))).status).toBe(404);
     expect((await handleOsDados(req(), deps("v1", "chefe", "head"))).status).toBe(200);
     expect(st.getOsDados).toHaveBeenCalledTimes(2);
+  });
+});
+
+// ---------- relação de bens (inventário para o seguro) ----------
+describe("relação de bens", () => {
+  const base = { cliente: "Maria Cliente", origem: "Rua A, 10 - Belo Horizonte", destino: "Rua B, 20 - Curitiba", cidade: "Belo Horizonte" };
+  const IDINV = "cccccccc-0000-4000-8000-000000000003";
+  const comodos = [
+    { nome: "Quarto de casal", itens: [{ item: "Cama de casal com colchão", quantidade: 1, valor: 2500 }, { item: "Criado-mudo", quantidade: 2, valor: 150.5 }] },
+    { nome: "Cozinha", itens: [{ item: "Geladeira duplex", quantidade: 1, valor: 4000 }] },
+    { nome: "Copa", itens: [] }, // cômodo vazio é ignorado
+  ];
+  const TOTAL = 2500 + 2 * 150.5 + 4000; // 6801
+
+  const criarInv = async (m: ReturnType<typeof memory>, o: { stage?: string; token?: string; body?: object } = {}) => {
+    const p = proposta();
+    p.getDealAccess = vi.fn(async () => ({ id: DEAL, seller_id: "vend-1", stage: o.stage ?? "fechado", nome: "Maria" }));
+    const token = o.token ?? "inv_" + "d".repeat(40);
+    const res = await handleCreateAssinatura(
+      new Request("https://crm.test/x", { method: "POST", headers: { authorization: "Bearer j" }, body: JSON.stringify(o.body ?? { deal_id: DEAL, tipo: "inventario", inventario: base, mark_sent: true }) }),
+      { authenticate: async () => ({ id: "vend-1", role: "vendedor" }), proposta: p, store: m.store, files: m.fs, renderPdf: async () => new Uint8Array(), renderOsPdf: async () => new Uint8Array(), baseUrl: "https://crm.test", now: () => NOW, newToken: () => token, newId: () => IDINV },
+    );
+    return { res, token, p };
+  };
+  const assinarInv = (m: ReturnType<typeof memory>, token: string, over: Record<string, unknown> = {}) =>
+    handleAssinaturaPublic(pub({ action: "assinar", token, nome: "Maria da Silva Cliente", cpf: CPF, aceite: true, assinatura: pngDataUrl(), inventario: { comodos }, ...over }), { store: m.store, files: m.fs, now: () => NOW });
+  /** O PDF desenha o texto em hexadecimal (fonte padrão): procura o trecho assim. */
+  const temTexto = (pdf: Uint8Array, texto: string) => {
+    const bruto = Buffer.from(pdf);
+    let conteudo = bruto.toString("latin1");
+    // Os blocos de conteúdo vêm comprimidos: descomprime todos e junta.
+    for (const m of conteudo.matchAll(/stream\r?\n/g)) {
+      const ini = (m.index ?? 0) + m[0].length;
+      const fim = bruto.indexOf("endstream", ini);
+      try {
+        conteudo += inflateSync(bruto.subarray(ini, fim)).toString("latin1");
+      } catch {
+        /* não é um bloco comprimido (imagem, fonte...) */
+      }
+    }
+    return conteudo.includes(Buffer.from(texto, "latin1").toString("hex").toUpperCase());
+  };
+
+  it("só depois de fechada: negócio em outra etapa recebe 409 e nada é criado", async () => {
+    const m = memory();
+    const { res } = await criarInv(m, { stage: "negociacao" });
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toBe("negocio_nao_fechado");
+    expect(m.store.insert).not.toHaveBeenCalled();
+  });
+
+  it("cria: congela só o cabeçalho, guarda o PDF das condições, não mexe no funil nem cancela proposta e OS", async () => {
+    const m = memory();
+    await criar(m);
+    const { res, p } = await criarInv(m);
+    expect(res.status).toBe(200);
+    expect(p.markProposalSent).not.toHaveBeenCalled();
+    const row = m.rows.get(IDINV)!;
+    expect(row.tipo).toBe("inventario");
+    expect(row.snapshot).toEqual(base);
+    const termos = m.files.get(row.pdf_path)!;
+    expect((await PDFDocument.load(termos)).getPageCount()).toBe(2); // capa + UMA página de termos (não vaza para uma terceira)
+    expect(temTexto(termos, "TERMOS DO INVENTÁRIO")).toBe(true);
+    expect([...m.rows.values()].find((r) => r.tipo === "proposta")!.status).toBe("pendente");
+  });
+
+  it("tipo inventario sem o cabeçalho: 400", async () => {
+    const m = memory();
+    expect((await criarInv(m, { body: { deal_id: DEAL, tipo: "inventario" } })).res.status).toBe(400);
+  });
+
+  it("ver: resumo com origem e destino, a declaração com os valores de ressarcimento e nada além", async () => {
+    const m = memory();
+    const { token } = await criarInv(m);
+    const body = await (await handleAssinaturaPublic(pub({ action: "ver", token }), { store: m.store, files: m.fs, now: () => NOW })).json();
+    expect(body.tipo).toBe("inventario");
+    expect(body.resumo.cliente).toBe("Maria Cliente");
+    expect(body.resumo.linhas).toEqual([{ label: "Origem", valor: base.origem }, { label: "Destino", valor: base.destino }]);
+    expect(body.aceite_texto).toContain("R$ 22,80");
+    expect(body.aceite_texto).toContain("R$ 48,80");
+  });
+
+  it("recusa assinar sem bens, com cômodo vazio, quantidade ou valor inválidos", async () => {
+    const m = memory();
+    const { token } = await criarInv(m);
+    const item = (o: object) => ({ comodos: [{ nome: "Sala", itens: [{ item: "Sofá", quantidade: 1, valor: 100, ...o }] }] });
+    for (const inventario of [undefined, { comodos: [] }, { comodos: [{ nome: "Sala", itens: [] }] }, item({ quantidade: 0 }), item({ quantidade: 1.5 }), item({ valor: -1 }), item({ item: "   " }), item({ valor: 1e12 })]) {
+      expect((await assinarInv(m, token, { inventario })).status).toBe(400);
+    }
+    expect(m.store.sign).not.toHaveBeenCalled();
+  });
+
+  it("assina: o PDF assinado traz os bens, o total e a página de assinatura; a trilha guarda o inventário", async () => {
+    const m = memory();
+    const { token } = await criarInv(m);
+    const res = await assinarInv(m, token);
+    expect(res.status).toBe(200);
+    const signed = [...m.files.entries()].find(([p]) => p.endsWith("-assinado.pdf"))![1];
+    expect(temTexto(signed, "Geladeira duplex")).toBe(true);
+    expect(temTexto(signed, "R$ 6.801,00")).toBe(true);
+    expect(temTexto(signed, "Copa".toUpperCase())).toBe(false); // cômodo sem bens não aparece
+    const ev = (m.store.sign as ReturnType<typeof vi.fn>).mock.calls[0][1].evidencia;
+    expect(ev).toMatchObject({ aceite_versao: "inventario-v1", inventario: { total: TOTAL, itens: 3 } });
+    expect(ev.inventario.comodos.map((c: { nome: string }) => c.nome)).toEqual(["Quarto de casal", "Cozinha"]);
+    const row = m.rows.get(IDINV)!;
+    expect(ev.termos_pdf_sha256).toBe(row.pdf_sha256); // o que foi congelado no envio
+    expect(ev.pdf_sha256).not.toBe(row.pdf_sha256); // o que o cliente assinou (com os bens)
+  });
+
+  it("não assina duas vezes e não pede avaliação", async () => {
+    const m = memory();
+    const { token } = await criarInv(m);
+    expect((await assinarInv(m, token, { avaliacao: { comercial: 5, operacao: 5, voltaria: 10 } })).status).toBe(200);
+    expect((m.store.sign as ReturnType<typeof vi.fn>).mock.calls[0][1].evidencia.avaliacao).toBeUndefined();
+    expect((await assinarInv(m, token)).status).toBe(409);
   });
 });

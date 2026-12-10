@@ -2,6 +2,7 @@ import { supabase } from '@/lib/supabase';
 import type { PropostaForm } from '@/lib/proposta';
 import type { ProgramacaoData } from '@/lib/programacao';
 import type { OsForm } from '@/lib/os';
+import type { InventarioBase, InventarioComodo } from '@/lib/inventario';
 
 interface ApiError {
   error?: string;
@@ -193,6 +194,18 @@ export async function createOrdemServico(dealId: string, os: OsForm): Promise<{ 
   return { id: json.id, link: json.link, expira_em: json.expira_em ?? '' };
 }
 
+/** O vendedor gera o link da RELAÇÃO DE BENS (o cliente preenche os bens de cada cômodo e assina). Só com a mudança fechada. */
+export async function createInventario(dealId: string, inventario: InventarioBase): Promise<{ id: string; link: string; expira_em: string }> {
+  const res = await fetch('/api/proposta/enviar?op=assinatura', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${await authToken()}` },
+    body: JSON.stringify({ deal_id: dealId, tipo: 'inventario', inventario }),
+  });
+  const json = (await res.json().catch(() => ({}))) as { id?: string; link?: string; expira_em?: string } & ApiError;
+  if (!res.ok || !json.link || !json.id) throw new Error(json.message || `Erro ${res.status}`);
+  return { id: json.id, link: json.link, expira_em: json.expira_em ?? '' };
+}
+
 /** Datas, equipe e parcelas que preenchem a ordem de serviço (vêm da Programação e das parcelas do negócio). */
 export interface OsDados {
   dataEmbalagem: string;
@@ -212,7 +225,7 @@ export interface AssinaturaResumo {
 export interface AssinaturaVista {
   ok: true;
   status: 'visualizada' | 'assinada';
-  tipo: 'proposta' | 'os';
+  tipo: 'proposta' | 'os' | 'inventario';
   resumo: AssinaturaResumo;
   pdf_url: string;
   expira_em: string;
@@ -249,4 +262,6 @@ export const assinarDocumento = (input: {
   /** Só na ordem de serviço: nota das estrelas (1 a 5) e de 1 a 10. */
   avaliacao?: Avaliacao;
   sugestoes?: string;
+  /** Só na relação de bens: os bens que o cliente relacionou. */
+  inventario?: { comodos: InventarioComodo[] };
 }) => publicPost<{ ok: true; status: 'assinada'; protocolo: string; assinada_em: string; pdf_url: string }>({ action: 'assinar', aceite: true, ...input });

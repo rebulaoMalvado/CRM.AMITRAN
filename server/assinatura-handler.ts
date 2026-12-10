@@ -6,6 +6,18 @@ import { formSchema, type PropostaStore } from "./proposta-handler.js";
 import type { AuthUser } from "./send-handler.js";
 import { appendComprovante } from "./assinatura-pdf.js";
 import { DECLARACAO_OK, type OsForm } from "../src/lib/os.js";
+import {
+  DECLARACAO_INVENTARIO,
+  INVENTARIO_VERSAO,
+  MAX_COMODOS,
+  MAX_ITENS_POR_COMODO,
+  MAX_ITENS_TOTAL,
+  contaItens,
+  totalComodos,
+  type InventarioBase,
+  type InventarioComodo,
+} from "../src/lib/inventario.js";
+import { buildInventarioPdf } from "./inventario-pdf.js";
 
 /**
  * Assinatura digital da proposta: o aceite do cliente vira o contrato.
@@ -27,7 +39,9 @@ const VALIDADE_DIAS = 15;
 const MAX_ASSINATURA_BYTES = 400 * 1024;
 const MIN_ASSINATURA_BYTES = 300;
 
-export type AssinaturaTipo = "proposta" | "os";
+export type AssinaturaTipo = "proposta" | "os" | "inventario";
+/** O que fica congelado no pedido: a proposta, a ordem de serviço ou o cabeçalho da relação de bens. */
+export type AssinaturaSnapshot = PropostaForm | OsForm | InventarioBase;
 export type AssinaturaStatus = "pendente" | "visualizada" | "assinada" | "cancelada";
 
 export interface AssinaturaRow {
@@ -36,8 +50,8 @@ export interface AssinaturaRow {
   tipo: AssinaturaTipo;
   status: AssinaturaStatus;
   expira_em: string;
-  /** O que o cliente viu, congelado (PropostaForm ou OsForm, conforme o tipo). */
-  snapshot: PropostaForm | OsForm;
+  /** O que o cliente viu, congelado (conforme o tipo). */
+  snapshot: AssinaturaSnapshot;
   pdf_path: string;
   pdf_sha256: string;
   assinada_em: string | null;
@@ -53,7 +67,7 @@ export interface AssinaturaStore {
     tipo: AssinaturaTipo;
     token_hash: string;
     expira_em: string;
-    snapshot: PropostaForm | OsForm;
+    snapshot: AssinaturaSnapshot;
     pdf_path: string;
     pdf_sha256: string;
     created_by: string;
@@ -166,11 +180,19 @@ const osSchema = z.object({
   cidade: str(80),
 });
 
+const inventarioBaseSchema = z.object({
+  cliente: str(200),
+  origem: str(300),
+  destino: str(300),
+  cidade: str(80),
+});
+
 const createSchema = z.object({
   deal_id: z.string().uuid(),
-  tipo: z.enum(["proposta", "os"]).default("proposta"),
+  tipo: z.enum(["proposta", "os", "inventario"]).default("proposta"),
   form: formSchema.optional(),
   os: osSchema.optional(),
+  inventario: inventarioBaseSchema.optional(),
   mark_sent: z.boolean().optional(),
 });
 
@@ -192,7 +214,8 @@ export async function handleCreateAssinatura(request: Request, deps: CreateDeps)
   const { deal_id, tipo } = parsed.data;
   const form = parsed.data.form as PropostaForm | undefined;
   const os = parsed.data.os as OsForm | undefined;
-  if ((tipo === "proposta" && !form) || (tipo === "os" && !os)) {
+  const inventario = parsed.data.inventario as InventarioBase | undefined;
+  if ((tipo === "proposta" && !form) || (tipo === "os" && !os) || (tipo === "inventario" && !inventario)) {
     return json({ error: "dados_invalidos", message: "Dados do documento inválidos." }, 400);
   }
 
@@ -202,16 +225,26 @@ export async function handleCreateAssinatura(request: Request, deps: CreateDeps)
     return json({ error: "negocio_nao_encontrado", message: "Negócio não encontrado." }, 404);
   }
 
+  // A relação de bens só existe depois que a mudança está fechada.
+  if (tipo === "inventario" && deal.stage !== "fechado") {
+    return json({ error: "negocio_nao_fechado", message: "A relação de bens só pode ser gerada depois que a mudança estiver fechada." }, 409);
+  }
+
+  const now = (deps.now ?? (() => new Date()))();
+  const id = (deps.newId ?? (() => crypto.randomUUID()))();
+
   let pdf: Uint8Array;
   try {
-    pdf = tipo === "os" ? await deps.renderOsPdf(os as OsForm) : await deps.renderPdf(form as PropostaForm);
+    if (tipo === "os") pdf = await deps.renderOsPdf(os as OsForm);
+    else if (tipo === "inventario") {
+      // Sem navegador: o PDF com as condições (ainda sem os bens) é desenhado aqui mesmo.
+      pdf = await buildInventarioPdf({ base: inventario as InventarioBase, comodos: null, numero: id.slice(0, 8).toUpperCase(), geradoEm: now, empresa: COMPANY.name });
+    } else pdf = await deps.renderPdf(form as PropostaForm);
   } catch (err) {
     console.error("[assinatura/criar] falha ao gerar o PDF:", err instanceof Error ? err.message : err);
     return json({ error: "pdf_falhou", message: "Não consegui gerar o PDF agora. Tente de novo em instantes." }, 502);
   }
 
-  const now = (deps.now ?? (() => new Date()))();
-  const id = (deps.newId ?? (() => crypto.randomUUID()))();
   const token = (deps.newToken ?? randomToken)();
   const pdfPath = `${deal_id}/${id}.pdf`;
   const expiraEm = new Date(now.getTime() + VALIDADE_DIAS * 86_400_000).toISOString();
@@ -225,7 +258,7 @@ export async function handleCreateAssinatura(request: Request, deps: CreateDeps)
     tipo,
     token_hash: hashToken(token),
     expira_em: expiraEm,
-    snapshot: (tipo === "os" ? os : form) as PropostaForm | OsForm,
+    snapshot: (tipo === "os" ? os : tipo === "inventario" ? inventario : form) as AssinaturaSnapshot,
     pdf_path: pdfPath,
     pdf_sha256: sha256Hex(pdf),
     created_by: user.id,
@@ -259,6 +292,27 @@ const publicSchema = z.discriminatedUnion("action", [
       .optional(),
     /** Só na ordem de serviço: caixa livre de sugestões (opcional). */
     sugestoes: z.string().max(1000).optional(),
+    /** Só na relação de bens: o que o cliente preencheu, cômodo por cômodo. */
+    inventario: z
+      .object({
+        comodos: z
+          .array(
+            z.object({
+              nome: z.string().trim().min(1).max(60),
+              itens: z
+                .array(
+                  z.object({
+                    item: z.string().trim().min(1).max(100),
+                    quantidade: z.number().int().min(1).max(9999),
+                    valor: z.number().finite().min(0).max(10_000_000),
+                  }),
+                )
+                .max(MAX_ITENS_POR_COMODO),
+            }),
+          )
+          .max(MAX_COMODOS),
+      })
+      .optional(),
   }),
 ]);
 
@@ -286,6 +340,16 @@ function resumo(row: Pick<AssinaturaRow, "tipo" | "snapshot">): Resumo {
         { label: "Coleta", valor: dia(o.dataColeta) },
         { label: "Entrega", valor: dia(o.dataEntrega) },
         { label: "Equipe", valor: o.equipe },
+      ].filter((l) => l.valor && l.valor.trim()),
+    };
+  }
+  if (row.tipo === "inventario") {
+    const b = row.snapshot as InventarioBase;
+    return {
+      cliente: b.cliente,
+      linhas: [
+        { label: "Origem", valor: b.origem },
+        { label: "Destino", valor: b.destino },
       ].filter((l) => l.valor && l.valor.trim()),
     };
   }
@@ -325,7 +389,8 @@ export async function handleAssinaturaPublic(request: Request, deps: PublicDeps)
   if (expirada) return json({ error: "link_expirado", message: "Este link expirou. Peça um novo ao seu consultor." }, 410);
 
   const isOs = row.tipo === "os";
-  const nomeDoc = isOs ? "ordem de serviço" : "proposta";
+  const isInv = row.tipo === "inventario";
+  const nomeDoc = isOs ? "ordem de serviço" : isInv ? "relação de bens" : "proposta";
 
   if (body.action === "ver") {
     if (row.status === "pendente") await deps.store.markViewed(row.id, now.toISOString());
@@ -339,7 +404,7 @@ export async function handleAssinaturaPublic(request: Request, deps: PublicDeps)
         pdf_url: await deps.files.signedUrl(path, 3600),
         expira_em: row.expira_em,
         assinada_em: row.assinada_em,
-        aceite_texto: isOs ? DECLARACAO_OK : ACEITE_TEXTO,
+        aceite_texto: isOs ? DECLARACAO_OK : isInv ? DECLARACAO_INVENTARIO : ACEITE_TEXTO,
       },
       200,
     );
@@ -360,6 +425,14 @@ export async function handleAssinaturaPublic(request: Request, deps: PublicDeps)
   const avaliacao = isOs ? body.avaliacao : undefined;
   const sugestoes = isOs ? (body.sugestoes ?? "").trim() : "";
 
+  // Relação de bens: o cliente precisa ter relacionado pelo menos um bem (cômodos sem bens são ignorados).
+  let comodos: InventarioComodo[] = [];
+  if (isInv) {
+    comodos = (body.inventario?.comodos ?? []).filter((c) => c.itens.length > 0);
+    if (comodos.length === 0) return json({ error: "inventario_obrigatorio", message: "Relacione pelo menos um bem antes de assinar." }, 400);
+    if (contaItens(comodos) > MAX_ITENS_TOTAL) return json({ error: "inventario_grande", message: "A relação tem itens demais. Agrupe os itens parecidos." }, 400);
+  }
+
   const original = await deps.files.get(row.pdf_path);
   // Confere que o arquivo guardado é o mesmo que foi congelado no envio.
   if (sha256Hex(original) !== row.pdf_sha256) {
@@ -371,18 +444,24 @@ export async function handleAssinaturaPublic(request: Request, deps: PublicDeps)
   const userAgent = request.headers.get("user-agent") ?? "desconhecido";
   const protocolo = row.id.slice(0, 8).toUpperCase();
   const cliente = resumo(row).cliente;
-  const declaracao = isOs ? DECLARACAO_OK : ACEITE_TEXTO;
-  const signedPdf = await appendComprovante(original, {
-    titulo: isOs ? "TERMO DE RECEBIMENTO" : "PÁGINA DE ASSINATURA",
-    documento: isOs ? "Ordem de serviço" : "Proposta e contrato de transporte",
+  const declaracao = isOs ? DECLARACAO_OK : isInv ? DECLARACAO_INVENTARIO : ACEITE_TEXTO;
+  // Na relação de bens o documento que o cliente assina é o PDF COM os bens que ele preencheu (o congelado no envio só
+  // tinha as condições); o hash que vai na página de assinatura é o desse PDF completo.
+  const lido = isInv
+    ? await buildInventarioPdf({ base: row.snapshot as InventarioBase, comodos, numero: protocolo, geradoEm: now, empresa: COMPANY.name })
+    : original;
+  const lidoSha = isInv ? sha256Hex(lido) : row.pdf_sha256;
+  const signedPdf = await appendComprovante(lido, {
+    titulo: isOs ? "TERMO DE RECEBIMENTO" : isInv ? "ASSINATURA DA RELAÇÃO DE BENS" : "PÁGINA DE ASSINATURA",
+    documento: isOs ? "Ordem de serviço" : isInv ? "Relação de bens para averbação do seguro" : "Proposta e contrato de transporte",
     cliente,
     assinanteNome: nome,
     assinanteCpf: formatCpf(cpf),
     assinadaEm: now,
     ip,
     userAgent,
-    pdfSha256: row.pdf_sha256,
-    declaracaoTitulo: isOs ? "Declaração de recebimento" : "Declaração de aceite",
+    pdfSha256: lidoSha,
+    declaracaoTitulo: isOs ? "Declaração de recebimento" : isInv ? "Declaração do cliente" : "Declaração de aceite",
     aceiteTexto: declaracao,
     avaliacao,
     sugestoes: sugestoes || undefined,
@@ -406,10 +485,11 @@ export async function handleAssinaturaPublic(request: Request, deps: PublicDeps)
     evidencia: {
       ip,
       user_agent: userAgent,
-      aceite_versao: isOs ? OS_VERSAO : ACEITE_VERSAO,
+      aceite_versao: isOs ? OS_VERSAO : isInv ? INVENTARIO_VERSAO : ACEITE_VERSAO,
       aceite_sha256: sha256Hex(declaracao),
-      pdf_sha256: row.pdf_sha256,
+      pdf_sha256: lidoSha,
       protocolo,
+      ...(isInv ? { termos_pdf_sha256: row.pdf_sha256, inventario: { total: totalComodos(comodos), itens: contaItens(comodos), comodos } } : {}),
       ...(avaliacao ? { avaliacao, sugestoes: sugestoes || null } : {}),
     },
   });
