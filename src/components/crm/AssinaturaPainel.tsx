@@ -29,6 +29,15 @@ const STATUS: Record<AssinaturaLinha['status'], { texto: string; classe: string 
   cancelada: { texto: 'Substituída', classe: 'bg-muted text-muted-foreground line-through' },
 };
 
+const NOME_TIPO = { proposta: 'proposta', os: 'ordem-de-servico', inventario: 'relacao-de-bens' } as const;
+
+/** Ex.: "proposta-assinada-Maria-Silva.pdf" (sem acentos nem sinais, para o nome valer em qualquer computador). */
+function nomeDoArquivo(tipo: keyof typeof NOME_TIPO, a: AssinaturaLinha): string {
+  const nome = (a.assinante_nome ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  const situacao = a.status === 'assinada' ? 'assinada' : 'enviada';
+  return [NOME_TIPO[tipo], situacao, nome].filter(Boolean).join('-') + '.pdf';
+}
+
 /**
  * Link de assinatura recém-gerado (copiar ou enviar pelo WhatsApp) e o histórico dos pedidos deste negócio.
  * Usado pela proposta e pela ordem de serviço.
@@ -56,6 +65,7 @@ export default function AssinaturaPainel({
 }) {
   const queryClient = useQueryClient();
   const [enviando, setEnviando] = useState(false);
+  const [baixando, setBaixando] = useState<string | null>(null);
 
   // Pedidos de assinatura deste negócio (o banco só mostra ao dono do negócio e ao Head).
   const pedidos = useQuery({
@@ -103,22 +113,26 @@ export default function AssinaturaPainel({
     }
   };
 
-  const abrir = async (id: string) => {
-    // A janela precisa abrir já no clique: se esperar o servidor antes, o Safari/iPhone a bloqueia sem avisar.
-    const janela = window.open('', '_blank');
+  // Baixa o arquivo em vez de abrir outra aba: a aba nova era bloqueada ou ficava sem carregar no navegador.
+  const baixar = async (a: AssinaturaLinha) => {
+    setBaixando(a.id);
     try {
-      const { pdf_url } = await fetchAssinaturaPdfUrl(id);
-      if (janela) {
-        janela.opener = null;
-        janela.location.href = pdf_url;
-      } else {
-        toast.info('O navegador bloqueou a janela do PDF', {
-          action: { label: 'Abrir PDF', onClick: () => window.open(pdf_url, '_blank', 'noopener') },
-        });
-      }
+      const resposta = await fetch((await fetchAssinaturaPdfUrl(a.id)).pdf_url);
+      if (!resposta.ok) throw new Error('Não consegui baixar o PDF. Tente de novo.');
+      const url = URL.createObjectURL(await resposta.blob());
+      const arquivo = document.createElement('a');
+      arquivo.href = url;
+      arquivo.download = nomeDoArquivo(tipo, a);
+      document.body.appendChild(arquivo);
+      arquivo.click();
+      arquivo.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      toast.success('PDF baixado. Está na pasta Downloads.');
     } catch (err) {
-      janela?.close();
-      toast.error((err as Error).message);
+      // TypeError = a rede falhou antes de o servidor responder.
+      toast.error(err instanceof TypeError ? 'Não consegui baixar o PDF. Confira a internet e tente de novo.' : (err as Error).message);
+    } finally {
+      setBaixando(null);
     }
   };
 
@@ -168,8 +182,8 @@ export default function AssinaturaPainel({
             <span className="basis-full text-muted-foreground" data-testid="sugestoes-cliente">Sugestões: {a.evidencia.sugestoes}</span>
           )}
           {a.status !== 'cancelada' && (
-            <button onClick={() => abrir(a.id)} className="text-primary underline">
-              {a.status === 'assinada' ? 'Abrir PDF assinado' : 'Abrir PDF enviado'}
+            <button onClick={() => baixar(a)} disabled={baixando === a.id} className="text-primary underline disabled:opacity-50">
+              {baixando === a.id ? 'Baixando...' : a.status === 'assinada' ? 'Baixar PDF assinado' : 'Baixar PDF enviado'}
             </button>
           )}
         </div>
