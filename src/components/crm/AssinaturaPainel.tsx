@@ -104,9 +104,20 @@ export default function AssinaturaPainel({
   };
 
   const abrir = async (id: string) => {
+    // A janela precisa abrir já no clique: se esperar o servidor antes, o Safari/iPhone a bloqueia sem avisar.
+    const janela = window.open('', '_blank');
     try {
-      window.open((await fetchAssinaturaPdfUrl(id)).pdf_url, '_blank', 'noopener');
+      const { pdf_url } = await fetchAssinaturaPdfUrl(id);
+      if (janela) {
+        janela.opener = null;
+        janela.location.href = pdf_url;
+      } else {
+        toast.info('O navegador bloqueou a janela do PDF', {
+          action: { label: 'Abrir PDF', onClick: () => window.open(pdf_url, '_blank', 'noopener') },
+        });
+      }
     } catch (err) {
+      janela?.close();
       toast.error((err as Error).message);
     }
   };
