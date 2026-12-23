@@ -78,10 +78,11 @@ const Conversas = () => {
         .from('crm_messages')
         .select('*')
         .eq('conversation_id', selectedId as string)
-        .order('created_at', { ascending: true })
+        .order('created_at', { ascending: false })
         .limit(500);
       if (error) throw error;
-      return (data ?? []) as WhatsappMessage[];
+      // As 500 mais recentes, mostradas da mais antiga para a mais nova.
+      return ((data ?? []) as WhatsappMessage[]).reverse();
     },
   });
 

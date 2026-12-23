@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
 import { Deal, Stage, Filters, SortField, SortDirection, Profile } from '@/types/crm';
 import { supabase } from '@/lib/supabase';
+import { buscarTodas } from '@/lib/buscar-todas';
 import { isFechamentoBloqueado, MSG_FECHAMENTO_BLOQUEADO } from '@/lib/fechamento';
 import PedirAprovacaoModal from '@/components/crm/PedirAprovacaoModal';
 import { useAuth } from './AuthContext';
@@ -120,7 +121,7 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
     setLoading(true);
     try {
       const [dealsRes, profilesRes] = await Promise.all([
-        supabase.from('deals').select('*').is('deleted_at', null).order('created_at', { ascending: false }),
+        buscarTodas((de, ate) => supabase.from('deals').select('*').is('deleted_at', null).order('created_at', { ascending: false }).order('id').range(de, ate)),
         supabase.from('profiles').select('*'),
       ]);
       if (dealsRes.error) throw dealsRes.error;
