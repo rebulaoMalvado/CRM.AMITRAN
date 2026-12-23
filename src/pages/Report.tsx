@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { supabase } from '@/lib/supabase';
+import { buscarTodas } from '@/lib/buscar-todas';
 import { useAuth } from '@/contexts/AuthContext';
 import { Profile, Deal, LOSS_REASONS } from '@/types/crm';
 import { formatCurrency } from '@/lib/crm-utils';
@@ -46,7 +47,7 @@ const Report = () => {
       setLoading(true);
       const [profilesRes, dealsRes] = await Promise.all([
         supabase.from('profiles').select('*'),
-        supabase.from('deals').select('seller_id, nome, stage, valor, created_at, closed_at, motivo_perda').is('deleted_at', null),
+        buscarTodas((de, ate) => supabase.from('deals').select('seller_id, nome, stage, valor, created_at, closed_at, motivo_perda').is('deleted_at', null).order('id').range(de, ate)),
       ]);
       if (profilesRes.error || dealsRes.error) {
         toast.error('Erro ao carregar relatório');

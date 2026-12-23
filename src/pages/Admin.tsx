@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { supabase, createAdminSignupClient } from '@/lib/supabase';
+import { buscarTodas } from '@/lib/buscar-todas';
 import { useAuth } from '@/contexts/AuthContext';
 import { Profile } from '@/types/crm';
 import { formatCurrency } from '@/lib/crm-utils';
@@ -34,7 +35,7 @@ const Admin = () => {
     setLoading(true);
     const [profilesRes, dealsRes] = await Promise.all([
       supabase.from('profiles').select('*').order('created_at'),
-      supabase.from('deals').select('seller_id, stage, valor').is('deleted_at', null),
+      buscarTodas((de, ate) => supabase.from('deals').select('seller_id, stage, valor').is('deleted_at', null).order('id').range(de, ate)),
     ]);
 
     if (profilesRes.error || dealsRes.error) {
